@@ -40,7 +40,7 @@ void DrawScene();
 int WINAPI WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int) {
 	
 	// KamataEngineの初期化
-	KamataEngine::Initialize(L"LE2B_08_コイズミ_リョウ_AL3");
+	KamataEngine::Initialize(L"LE2B_06_コイズミ_リョウ_雷撃の刻");
 
 	using namespace KamataEngine;
 

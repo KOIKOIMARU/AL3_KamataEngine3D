@@ -20,7 +20,9 @@ void Enemy::Initialize(Model* model, Camera* camera, const Vector3& position) {
 
 	walkTimer_ = (rand() / (float)RAND_MAX) * kWalkMotionTime;
 
-	hp_ = 5;
+hp_ = 5;
+	hpMax_ = 5; // ★追加
+
 	dead_ = false;
 
 	patrolCenterX_ = worldTransform_.translation_.x;
@@ -105,12 +107,36 @@ void Enemy::Update() {
 		dir_ = wantDir;
 	}
 
+	tagTimer_ = std::max(0.0f, tagTimer_ - dt);
+	if (tagTimer_ <= 0.0f)
+		tagCount_ = 0;
+
+
 	worldTransform_.rotation_.y = (dir_ > 0) ? +std::numbers::pi_v<float> / 2.0f : -std::numbers::pi_v<float> / 2.0f;
 
 	UpdateWorldTransform(worldTransform_);
 }
 
-void Enemy::Draw() { model_->Draw(worldTransform_, *camera_); }
+void Enemy::Draw() {
+	// タグ中なら点滅（0.1秒周期）
+	if (tagCount_ > 0) {
+		float t = tagTimer_;
+		bool blink = (fmodf(t, 0.10f) < 0.05f);
+		if (blink) {
+			// 何かしら見た目変えたい
+			// 例: scaleを少しだけ膨らませる（色が無理ならこれが確実）
+			auto backup = worldTransform_.scale_;
+			worldTransform_.scale_ = {backup.x * 1.08f, backup.y * 1.08f, backup.z * 1.08f};
+			UpdateWorldTransform(worldTransform_);
+			model_->Draw(worldTransform_, *camera_);
+			worldTransform_.scale_ = backup;
+			UpdateWorldTransform(worldTransform_);
+			return;
+		}
+	}
+	model_->Draw(worldTransform_, *camera_);
+}
+
 
 Vector3 Enemy::GetWorldPosition() const {
 	Vector3 worldPos;
@@ -408,26 +434,35 @@ void Enemy::SetKind(EnemyKind k) {
 // Enemy::SetBoss(bool f)
 void Enemy::SetBoss(bool f, float scale) {
 	isBoss_ = f;
+
 	if (isBoss_) {
 		onShoot_ = {}; // ボス弾OFFのまま
-		sizeScale_ = scale; // 指定倍率で拡大
+
+		sizeScale_ = scale;
 		worldTransform_.scale_ = {sizeScale_, sizeScale_, sizeScale_};
-		hp_ = 50;
+
+hp_ = 50;
+		hpMax_ = 50; // ★ここに統一
+
+
 		gravity_ = -0.018f;
 
 		dashSpeed_ = 0.12f;
 		dashDur_ = 0.70f;
 		hopVy_ = 0.46f;
-		hopHSpeed_ = 0.06f; // ★ここ
+		hopHSpeed_ = 0.06f;
 
-		// 出現直後に動く
 		bossPhase_ = BossPhase::DashPrep;
 		phaseT_ = 0.0f;
 	} else {
 		sizeScale_ = 1.0f;
 		worldTransform_.scale_ = {1, 1, 1};
+
+		// できれば通常敵用に戻す（最低限）
+		// hp_ = 5; maxHp_ = 5; gravity_ = -0.015f; など
 	}
 }
+
 
 
 
@@ -608,6 +643,7 @@ void Enemy::FireRadial_(const Vector3& center, int num, float spd) {
 		onShoot_(center, dir, spd);
 	}
 }
+
 
 
 // dtor

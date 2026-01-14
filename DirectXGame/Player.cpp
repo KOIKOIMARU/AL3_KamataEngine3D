@@ -2,6 +2,8 @@
 #include <assert.h>
 #include <numbers>
 #include <cmath>
+#include <algorithm>
+
 
 using namespace KamataEngine;
 
@@ -17,84 +19,14 @@ void Player::Initialize(KamataEngine::Model* model, KamataEngine::Camera* camera
 	worldTransform_.translation_ = position;
 	worldTransform_.rotation_.y = std::numbers::pi_v<float> / 2.0f; // 右向き
 
-	rhythm_.secPerBeat = 60.0f / rhythm_.bpm;
 
 }
 
 // === 2) Update（通常処理を集約） ===
 void Player::Update() {
-	fwCooldown_ = std::max(0.0f, fwCooldown_ - 1.0f / 60.0f);
-
-	const float dt = 1.0f / 60.0f;
-
-	rhythm_.timer += dt;
-	while (rhythm_.timer >= rhythm_.secPerBeat) {
-		rhythm_.timer -= rhythm_.secPerBeat;
-		if (rhythm_.pending) {
-			if (fwCooldown_ <= 0.0f) {
-				FireByJudge(rhythm_.pendingType, Judge::Perfect); // 予約はPERFECT扱い
-				fwCooldown_ = kCD_Rocket;                         // ← CDを消費
-				rhythm_.pending = false;
-			}
-			// CD中なら予約は維持（何もしない）
-		}
-	}
-
-	    // ★ 兵装切替（Eキー）
-	if (Input::GetInstance()->TriggerKey(DIK_E)) {
-		CycleFormNext();
-	}
 
 	// 入力・移動
 	MoveInput();
-
-	// --- 長押し／離し判定 ---
-	bool pushX = Input::GetInstance()->PushKey(DIK_K);
-
-	// 押し始め
-	if (pushX && !prevPushAttack_ && fwCooldown_ <= 0.0f) {
-		attackHolding_ = true;
-		holdingType_ = currentForm_;
-		rhythm_.holdTimer = 0.0f; // サークルを0から開始
-	}
-
-	// ホールド中はタイマー進める
-	if (attackHolding_) {
-		rhythm_.holdTimer += dt;
-	}
-
-// 離した瞬間：まず先に判定→発射
-	if (!pushX && prevPushAttack_ && attackHolding_) {
-		auto vis = GetRhythmVis();
-		float err = std::fabs(vis.ringR - vis.targetR);
-
-		Judge j = (err <= rhythm_.tolPerfectPx) ? Judge::Perfect : (err <= rhythm_.tolGoodPx) ? Judge::Good : Judge::Offbeat;
-
-		FireByJudge(holdingType_, j);
-		fwCooldown_ = kCD_Rocket;
-		attackHolding_ = false;
-
-		// ★ 角度付きイベントはこの1回だけにする（右 0rad / 左 πrad）
-		float angle = (lrDirection_ == LRDirection::kRight) ? 0.0f : std::numbers::pi_v<float>;
-		EmitUIEvent_(j, /*hasAnchor=*/true, /*angle=*/angle);
-	}
-
-
-
-	// ★ここで「少し通り過ぎたら」リセット（まだホールド中なら）
-	// Update() 内、holdTimerを進めた後あたり
-	if (attackHolding_) {
-		const float targetT = rhythm_.secPerBeat * rhythm_.targetOffsetBeats; // 目標時刻
-		if (rhythm_.holdTimer > targetT + rhythm_.resetSlackSec) {
-			rhythm_.holdTimer = 0.0f; // ループ再開
-		}
-	}
-
-
-	prevPushAttack_ = pushX;
-
-
-
 
 	// マップ衝突＆反映
 	CollisionMapInfo info;
@@ -104,6 +36,23 @@ void Player::Update() {
 	HandleWallCollision(info);
 	ApplyCollisionResult(info);
 	SwitchLandingState(info);
+
+	const float dt = 1.0f / 60.0f;
+
+	// ゲージMAXでオーバードライブ突入
+	if (powerState_ == PowerState::Normal) {
+		if (spGauge_ >= 1.0f) {
+			powerState_ = PowerState::RailgunOverdrive;
+		}
+	} else {
+		// オーバードライブ中は減る
+		spGauge_ -= kOverdriveDrainPerSec_ * dt;
+		if (spGauge_ <= 0.0f) {
+			spGauge_ = 0.0f;
+			powerState_ = PowerState::Normal;
+		}
+	}
+
 
 	// 旋回見た目
 	if (turnTimer_ > 0.0f) {
@@ -121,47 +70,20 @@ void Player::Update() {
 	UpdateWorldTransform(worldTransform_);
 
 	invTimer_ = std::max(0.0f, invTimer_ - (1.0f / 60.0f));
+	wallStickTimer_ = std::max(0.0f, wallStickTimer_ - (1.0f / 60.0f));
+	shootCool_ = std::max(0.0f, shootCool_ - (1.0f / 60.0f));
+	dashTimer_ = std::max(0.0f, dashTimer_ - (1.0f / 60.0f));
+	dashCool_ = std::max(0.0f, dashCool_ - (1.0f / 60.0f));
+	laserCool_ = std::max(0.0f, laserCool_ - (1.0f / 60.0f));
 
-// --- 花火の環境衝突 & 画面外処理つき更新 ---
-	for (auto& fw : fireworks_) {
-		if (fw.life <= 0.0f)
-			continue;
 
-		Vector3 nextPos = fw.pos;
-		nextPos.x += fw.vel.x * dt;
-		nextPos.y += fw.vel.y * dt;
-
-		// 1) ブロック衝突
-		if (IsBlocked_(nextPos)) {
-			if (fw.type == FireworkType::Burst) {
-				// ★ 仕込んでおいたパラメータで予約
-				pendingBursts_.push_back({fw.pos, fw.burstCount, fw.burstSpd, fw.burstLife, fw.burstRad});
-			}
-			fw.life = 0.0f;
-			continue;
+	// Update() の最後の方（クール減算の後でOK）
+	if (isDashing_) {
+		if (dashTimer_ <= 0.0f) {
+			isDashing_ = false;
+			velocity_.x = 0.0f; // ★止める（好みで残してもOK）
 		}
-		// 2) マップ外
-		if (IsOutOfWorld_(nextPos, 1.0f)) {
-			fw.life = 0.0f;
-			continue;
-		}
-
-		fw.pos = nextPos;
-		fw.pos.z = 0.0f;
-		fw.life -= dt;
 	}
-
-	// 予約をまとめて爆散
-	if (!pendingBursts_.empty()) {
-		for (const auto& r : pendingBursts_) {
-			BurstExplode_(r.pos, r.num, r.spd, r.life, r.rad);
-		}
-		pendingBursts_.clear();
-	}
-
-
-	// 寿命切れを削除
-	fireworks_.erase(std::remove_if(fireworks_.begin(), fireworks_.end(), [](const Firework& f) { return f.life <= 0.0f; }), fireworks_.end());
 }
 
 void Player::Draw() {
@@ -177,68 +99,190 @@ void Player::Draw() {
 
 void Player::MoveInput() {
 	const float dt = 1.0f / 60.0f;
+	auto* in = Input::GetInstance();
 
-	// 先行入力
-	bool jumpTrig = Input::GetInstance()->TriggerKey(DIK_UP) || Input::GetInstance()->TriggerKey(DIK_SPACE) || Input::GetInstance()->TriggerKey(DIK_Z);
-	if (jumpTrig)
+	// =========================
+	// 入力バッファ更新
+	// =========================
+	bool jumpTrig = in->TriggerKey(DIK_UP) || in->TriggerKey(DIK_SPACE) || in->TriggerKey(DIK_Z);
+
+	if (jumpTrig) {
 		jumpBuffer_ = kJumpBufferTime;
-	else
+	} else {
 		jumpBuffer_ = std::max(0.0f, jumpBuffer_ - dt);
+	}
 
-	// コヨーテ
-	if (onGround_)
+	// コヨーテタイム
+	if (onGround_) {
 		coyoteTimer_ = kCoyoteTime;
-	else
+	} else {
 		coyoteTimer_ = std::max(0.0f, coyoteTimer_ - dt);
+	}
 
-	// ジャンプ開始
+
+	// ★ダッシュ中は操作を一切受け付けない
+	if (isDashing_) {
+		return;
+	}
+
+	// ★ダッシュ開始（クール中は不可）
+	if (dashCool_ <= 0.0f && in->TriggerKey(DIK_LSHIFT)) {
+		isDashing_ = true;
+		dashTimer_ = kDashSec_;
+		dashCool_ = kDashCoolSec_;
+
+		float dir = (float)GetFacingSign();
+		velocity_.x = dir * kDashSpeed_;
+		velocity_.y = 0.0f; // 必要なら空中だけ0にする等も可
+
+		return; // ★開始したフレームも他入力無視
+	}
+
+
+	// =========================
+	// 壁ジャンプ（最優先）
+	// =========================
+	if (!onGround_ && onWall_ && wallStickTimer_ > 0.0f && jumpBuffer_ > 0.0f) {
+		float dir = onWallR_ ? -1.0f : +1.0f;
+
+		velocity_.x = dir * kWallJumpX_;
+		velocity_.y = kWallJumpY_;
+
+		jumpBuffer_ = 0.0f;
+		onGround_ = false;
+		jumpCount_ = 1; // 2段目は残す
+		wallStickTimer_ = 0.0f;
+
+		return; // ★ 壁ジャンプしたら他の入力は無視
+	}
+
+	// =========================
+	// 通常ジャンプ / 二段ジャンプ
+	// =========================
 	if ((onGround_ || coyoteTimer_ > 0.0f) && jumpBuffer_ > 0.0f) {
 		velocity_.y = kJumpAcceleration;
 		onGround_ = false;
 		coyoteTimer_ = 0.0f;
 		jumpBuffer_ = 0.0f;
+		jumpCount_ = 1;
+	} else if (!onGround_ && jumpBuffer_ > 0.0f && jumpCount_ < kMaxJump_) {
+		velocity_.y = kJumpAcceleration * 0.95f; // 2段目少し弱め
+		jumpBuffer_ = 0.0f;
+		jumpCount_++;
 	}
 
-	// --- 横移動 ---
+
+
+	// =========================
+	// 横移動
+	// =========================
 	if (onGround_) {
-		if (Input::GetInstance()->PushKey(DIK_D) || Input::GetInstance()->PushKey(DIK_A)) {
+		if (in->PushKey(DIK_D) || in->PushKey(DIK_A)) {
 			Vector3 acc{};
-			if (Input::GetInstance()->PushKey(DIK_D)) {
-				if (velocity_.x < 0.0f)
+
+			if (in->PushKey(DIK_D)) {
+				if (velocity_.x < 0.0f) {
 					velocity_.x *= (1.0f - kAttenuation);
+				}
 				acc.x += kAcceleration;
+
 				if (lrDirection_ != LRDirection::kRight) {
 					lrDirection_ = LRDirection::kRight;
 					turnFirstRotationY_ = worldTransform_.rotation_.y;
-					turnTimer_ = kTimeRun;     
+					turnTimer_ = kTimeRun;
 				}
-			} else if (Input::GetInstance()->PushKey(DIK_A)) {
-				if (velocity_.x > 0.0f)
+			} else if (in->PushKey(DIK_A)) {
+				if (velocity_.x > 0.0f) {
 					velocity_.x *= (1.0f - kAttenuation);
+				}
 				acc.x -= kAcceleration;
+
 				if (lrDirection_ != LRDirection::kLeft) {
 					lrDirection_ = LRDirection::kLeft;
 					turnFirstRotationY_ = worldTransform_.rotation_.y;
-					turnTimer_ = kTimeRun;     
+					turnTimer_ = kTimeRun;
 				}
 			}
+
 			velocity_ += acc;
 			velocity_.x = std::clamp(velocity_.x, -kLimitRunSpeed, kLimitRunSpeed);
 		} else {
 			velocity_.x *= (1.0f - kAttenuation);
 		}
+	}
+else {
+	// =========================
+	// 空中移動（横操作あり）
+	// =========================
+	if (in->PushKey(DIK_D)) {
+		velocity_.x += kAirAcceleration;
+		velocity_.x = std::min(velocity_.x, kLimitRunSpeed);
+		lrDirection_ = LRDirection::kRight;
+	} else if (in->PushKey(DIK_A)) {
+		velocity_.x -= kAirAcceleration;
+		velocity_.x = std::max(velocity_.x, -kLimitRunSpeed);
+		lrDirection_ = LRDirection::kLeft;
 	} else {
-		// 空中
-		velocity_ += Vector3(0, -kGravityAcceleration, 0);
-		velocity_.y = std::max(velocity_.y, -kLimitFallSpeed);
+		// 空中では減衰を弱める
+		velocity_.x *= kAirControlRate;
 	}
 
-	// ★ 可変ジャンプ：キー離しで上昇をカット（←分岐の外に置く）
-	bool jumpHeld = Input::GetInstance()->PushKey(DIK_W) || Input::GetInstance()->PushKey(DIK_SPACE) || Input::GetInstance()->PushKey(DIK_UP);
+	// 重力
+	velocity_.y -= kGravityAcceleration;
+	velocity_.y = std::max(velocity_.y, -kLimitFallSpeed);
+}
+
+
+	// =========================
+	// 可変ジャンプ（キー離し）
+	// =========================
+	bool jumpHeld = in->PushKey(DIK_W) || in->PushKey(DIK_SPACE) || in->PushKey(DIK_UP);
+
 	if (!jumpHeld && !onGround_ && velocity_.y > 0.0f) {
-		velocity_.y *= 0.55f; // 好みに応じて 0.45〜0.65
+		velocity_.y *= 0.55f;
+	}
+
+	// =========================
+	// 攻撃入力（チャージ量でサイズ/威力を変える）
+	// =========================
+	if (shootCool_ <= 0.0f) {
+
+		bool down = in->PushKey(DIK_J);
+		bool start = in->TriggerKey(DIK_J);
+
+		// 押し始め
+		if (start) {
+			isCharging_ = true;
+			chargeTimer_ = 0.0f;
+		}
+
+		// 押してる間
+		if (isCharging_ && down) {
+			chargeTimer_ += dt;
+			chargeTimer_ = std::min(chargeTimer_, kChargeSec_); // 上限
+		}
+
+		// 離した瞬間
+		if (isCharging_ && wasChargeButtonDown_ && !down) {
+
+			// 0..1（ただし最小チャージ未満は 0 扱い）
+			float c = 0.0f;
+			if (chargeTimer_ >= kMinChargeSec_) {
+				c = std::clamp(chargeTimer_ / kChargeSec_, 0.0f, 1.0f);
+			}
+
+			normalShotReqEx_.fire = true;
+			normalShotReqEx_.charge01 = c;
+
+			isCharging_ = false;
+			chargeTimer_ = 0.0f;
+			shootCool_ = kShootCoolSec_;
+		}
+
+		wasChargeButtonDown_ = down;
 	}
 }
+
 
 
 void Player::CheckCollisionMap(CollisionMapInfo& info) {
@@ -420,9 +464,10 @@ void Player::SwitchLandingState(const CollisionMapInfo& info) {
 		// 空中 → 接地処理
 		if (info.isHitGround) {
 			onGround_ = true;
-			// velocity_.x *= (1.0f - kAttenuationLanding); // 減速
-			velocity_.y = 0.0f; // Y速度ゼロで止める
+			velocity_.y = 0.0f;
+			jumpCount_ = 0; // ★追加
 		}
+
 	}
 }
 
@@ -476,6 +521,7 @@ void Player::CheckCollisionRight(CollisionMapInfo& info) {
 		MapChipField::Rect rect = mapChipField_->GetRectByIndex(indexSet.xIndex, indexSet.yIndex);
 		info.move.x = std::min(0.0f, rect.left - (worldTransform_.translation_.x + kWidth / 2.0f));
 		info.isHitWall = true;
+		info.hitWallRight = true; // ★追加
 	}
 }
 
@@ -525,15 +571,41 @@ void Player::CheckCollisionLeft(CollisionMapInfo& info) {
 		MapChipField::Rect rect = mapChipField_->GetRectByIndex(indexSet.xIndex, indexSet.yIndex);
 		info.move.x = std::max(0.0f, rect.right - (worldTransform_.translation_.x - kWidth / 2.0f));
 		info.isHitWall = true;
+		info.hitWallLeft = true; // ★追加
 	}
 }
 
 
 void Player::HandleWallCollision(const CollisionMapInfo& info) {
-	if (info.isHitWall) {
-		velocity_.x *= (1.0f - kAttenuationWall);
+	// リセット
+	onWallL_ = onWallR_ = onWall_ = false;
+
+	if (!info.isHitWall)
+		return;
+	if (onGround_)
+		return;
+
+	// どっちの壁かを「衝突情報」で確定
+	onWallR_ = info.hitWallRight;
+	onWallL_ = info.hitWallLeft;
+	onWall_ = onWallR_ || onWallL_;
+
+	if (!onWall_)
+		return;
+
+	// 壁に触れたら猶予
+	wallStickTimer_ = kWallStickTime_;
+
+	// 壁スライド：落下速度を制限
+	if (velocity_.y < kWallSlideSpeed_) {
+		velocity_.y = kWallSlideSpeed_;
 	}
+
+	// 壁に吸い付く（横は止める）
+	velocity_.x = 0.0f;
 }
+
+
 
 Vector3 Player::GetWorldPosition() {
 	Vector3 worldPos;
@@ -577,137 +649,6 @@ float Player::EaseOut(float start, float end, float t) {
 	return start + (end - start) * t;
 }
 
-// Player::SpawnRocket_() を差し替え（中身だけでOK）
-void Player::SpawnRocket_() {
-	// 向きベクトル（左右）
-	KamataEngine::Vector3 dir = {std::sin(worldTransform_.rotation_.y), 0.0f, 0.0f};
-	if (std::abs(dir.x) < 0.1f) {
-		dir.x = (lrDirection_ == LRDirection::kRight) ? +1.0f : -1.0f;
-	}
-
-	// プレイヤーのサイズ基準で発射位置を作る
-	const float muzzleX = ((lrDirection_ == LRDirection::kRight) ? +1.0f : -1.0f) * kMuzzleForward;
-	const float muzzleY = kMuzzleYOffset; // 手の高さっぽく
-
-	Firework fw;
-	fw.pos = {worldTransform_.translation_.x + muzzleX, worldTransform_.translation_.y + muzzleY, 0.0f};
-	fw.vel = dir * kFW_Speed;
-	fw.life = kFW_Life;
-
-	// 見た目と判定の「体感」を合わせる
-	fw.radius = 0.65f; // ← 当たり半径（見た目と揃える）
-	fw.type = FireworkType::Rocket;
-
-	fireworks_.push_back(fw);
-}
-
-void Player::FireByJudge(FireworkType type, Judge j) {
-	switch (type) {
-	case FireworkType::Rocket:
-	default:
-		SpawnRocketRated_(j);
-		break;
-	case FireworkType::Burst:
-		SpawnBurstRated_(j);
-		break;
-	case FireworkType::Pierce:
-		SpawnPierceRated_(j);
-		break;
-	}
-}
-
-
-
-void Player::SpawnRocketRated_(Judge j) {
-	Vector3 dir = {std::sin(worldTransform_.rotation_.y), 0.0f, 0.0f};
-	if (std::abs(dir.x) < 0.1f)
-		dir.x = (lrDirection_ == LRDirection::kRight) ? +1.0f : -1.0f;
-
-	const float muzzleX = ((lrDirection_ == LRDirection::kRight) ? +1.0f : -1.0f) * kMuzzleForward;
-	const float muzzleY = kMuzzleYOffset;
-
-	float spd = kFW_Speed;
-	float life = kFW_Life;
-	float rad = 0.65f;
-
-	// ★威力を判定で上げる
-	int dmg = 1;
-	switch (j) {
-	case Judge::Perfect:
-		spd *= 1.15f;
-		life *= 1.10f;
-		rad += 0.10f;
-		dmg = 3;
-		break;
-	case Judge::Good:
-		spd *= 1.05f;
-		rad += 0.05f;
-		dmg = 2;
-		break;
-	case Judge::Offbeat:
-		spd *= 0.90f;
-		life *= 0.90f;
-		dmg = 1;
-		break;
-	}
-
-	Firework fw;
-	fw.pos = {worldTransform_.translation_.x + muzzleX, worldTransform_.translation_.y + muzzleY, 0.0f};
-	fw.vel = dir * spd;
-	fw.life = life;
-	fw.radius = rad;
-	fw.type = FireworkType::Rocket;
-	fw.damage = dmg; // ←ココ
-	fw.tier = 1;
-
-	fireworks_.push_back(fw);
-}
-
-
-
-Player::RhythmVis Player::GetRhythmVis() const {
-	// 1拍ぶんの時間で rStart→rEnd に到達（=伸び切る）
-	float dur = rhythm_.secPerBeat;
-	float t01 = std::clamp(rhythm_.holdTimer / dur, 0.0f, 1.0f);
-
-	// 伸び方は気持ち良い EaseOut
-	float ease = 1.0f - (1.0f - t01) * (1.0f - t01);
-	float ringR = rhythm_.rStart + (rhythm_.rEnd - rhythm_.rStart) * ease;
-
-	// 目標半径：targetOffsetBeats（通常1拍後）に相当する位置
-	float tgt01 = std::clamp(rhythm_.targetOffsetBeats, 0.0f, 1.0f);
-	float targetR = rhythm_.rStart + (rhythm_.rEnd - rhythm_.rStart) * tgt01;
-
-	return {ringR, targetR, t01};
-}
-
-bool Player::IsBlocked_(const KamataEngine::Vector3& p) const {
-	if (!mapChipField_)
-		return false;
-
-	auto idx = mapChipField_->GetMapChipIndexSetByPosition(p);
-	if (mapChipField_->GetMapChipTypeByIndex(idx.xIndex, idx.yIndex) != MapChipType::kBlock) {
-		return false;
-	}
-
-	// セル矩形を取得して “縁” をスルー（境界触れただけでヒットにしない）
-	auto rc = mapChipField_->GetRectByIndex(idx.xIndex, idx.yIndex);
-	const float margin = 0.05f; // 好みで 0.03〜0.10
-
-	bool insideX = (p.x > rc.left + margin) && (p.x < rc.right - margin);
-	bool insideY = (p.y > rc.bottom + margin) && (p.y < rc.top - margin);
-
-	return insideX && insideY; // 完全に内側に入った時だけ衝突扱い
-}
-
-
-bool Player::IsOutOfWorld_(const KamataEngine::Vector3& p, float margin) const {
-	if (!mapChipField_)
-		return false;
-	KamataEngine::Vector3 bl = mapChipField_->GetMapChipPositionByIndex(0, mapChipField_->GetNumVirtical() - 1);
-	KamataEngine::Vector3 tr = mapChipField_->GetMapChipPositionByIndex(mapChipField_->GetNumHorizontal() - 1, 0);
-	return (p.x < bl.x - margin) || (p.x > tr.x + margin) || (p.y < bl.y - margin) || (p.y > tr.y + margin);
-}
 
 void Player::TakeHit_(const KamataEngine::Vector3& fromPos) {
 	if (invTimer_ > 0.0f || isDead_)
@@ -756,140 +697,11 @@ void Player::ApplyDamage(int dmg, const KamataEngine::Vector3* fromWorldPos) {
 	}
 }
 
-void Player::CycleFormNext() {
-	switch (currentForm_) {
-	case FireworkType::Rocket:
-		currentForm_ = FireworkType::Burst;
-		break;
-	case FireworkType::Burst:
-		currentForm_ = FireworkType::Pierce;
-		break;
-	case FireworkType::Pierce:
-		currentForm_ = FireworkType::Rocket;
-		break;
-	}
-	// 簡易表示（任意）
-	// DebugText::GetInstance()->ConsolePrintf("Form: %d\n", (int)currentForm_);
+bool Player::ConsumeLaserRequest() {
+	bool r = wantLaser_;
+	wantLaser_ = false;
+	return r;
 }
-
-void Player::SpawnBurstRated_(Judge j) {
-	Vector3 dir = {std::sin(worldTransform_.rotation_.y), 0.0f, 0.0f};
-	if (std::abs(dir.x) < 0.1f)
-		dir.x = (lrDirection_ == LRDirection::kRight) ? +1.0f : -1.0f;
-	const float muzzleX = ((lrDirection_ == LRDirection::kRight) ? +1.0f : -1.0f) * kMuzzleForward;
-	const float muzzleY = kMuzzleYOffset;
-
-	float spd = kFW_Speed * 0.90f; // 本体はやや遅め
-	float life = kFW_Life * 0.95f;
-	float rad = 0.60f;
-
-	// ★爆散パラメータ
-	int count = 12;
-	float bspd = 12.0f;
-	float blife = 0.45f;
-	float brad = 0.50f;
-	uint8_t tier = 1;
-
-	switch (j) {
-	case Judge::Perfect:
-		spd *= 1.10f;
-		life *= 1.10f;
-		rad += 0.10f;
-		count = 26;
-		bspd = 14.0f;
-		blife = 0.52f;
-		brad = 0.55f;
-		tier = 2;
-		break;
-	case Judge::Good:
-		spd *= 1.05f;
-		rad += 0.05f;
-		count = 18;
-		bspd = 12.5f;
-		blife = 0.48f;
-		brad = 0.52f;
-		tier = 1;
-		break;
-	case Judge::Offbeat:
-		count = 10;
-		bspd = 11.0f;
-		blife = 0.40f;
-		brad = 0.45f;
-		tier = 0;
-		break;
-	}
-
-	Firework fw;
-	fw.pos = {worldTransform_.translation_.x + muzzleX, worldTransform_.translation_.y + muzzleY, 0.0f};
-	fw.vel = dir * spd;
-	fw.life = life;
-	fw.radius = rad;
-	fw.type = FireworkType::Burst;
-	fw.damage = 1;
-	fw.tier = tier;
-	fw.burstCount = count;
-	fw.burstSpd = bspd;
-	fw.burstLife = blife;
-	fw.burstRad = brad;
-
-	fireworks_.push_back(fw);
-}
-
-
-void Player::SpawnPierceRated_(Judge j) {
-	Vector3 dir = {std::sin(worldTransform_.rotation_.y), 0.0f, 0.0f};
-	if (std::abs(dir.x) < 0.1f)
-		dir.x = (lrDirection_ == LRDirection::kRight) ? +1.0f : -1.0f;
-	const float muzzleX = ((lrDirection_ == LRDirection::kRight) ? +1.0f : -1.0f) * kMuzzleForward;
-	const float muzzleY = kMuzzleYOffset;
-
-	float spd = kFW_Speed * 1.10f;
-	float life = kFW_Life * 1.35f; // 貫通距離も伸ばす
-	float rad = 0.55f;
-
-	switch (j) {
-	case Judge::Perfect:
-		spd *= 1.50f;
-		life *= 1.10f;
-		break; // 速度ドン！
-	case Judge::Good:
-		spd *= 1.25f;
-		break;
-	case Judge::Offbeat:
-		spd *= 0.95f;
-		life *= 0.90f;
-		break;
-	}
-
-	Firework fw;
-	fw.pos = {worldTransform_.translation_.x + muzzleX, worldTransform_.translation_.y + muzzleY, 0.0f};
-	fw.vel = dir * spd;
-	fw.life = life;
-	fw.radius = rad;
-	fw.type = FireworkType::Pierce;
-	fw.damage = 1; // 貫通は固定1でOK（必要なら調整）
-	fw.tier = 1;
-
-	fireworks_.push_back(fw);
-}
-
-
-void Player::BurstExplode_(const Vector3& center, int num, float spd, float life, float rad) {
-	const float twoPi = 6.28318530718f;
-	for (int i = 0; i < num; ++i) {
-		float ang = twoPi * (float)i / (float)num;
-		Firework s;
-		s.pos = center;
-		s.vel = {std::cos(ang) * spd, std::sin(ang) * spd, 0.0f};
-		s.life = life;
-		s.radius = rad;
-		s.type = FireworkType::Rocket; // 小弾は通常弾の挙動（敵ヒットで消える）
-		s.damage = 1;                  // 子弾のダメージ（必要なら2に）
-		fireworks_.push_back(s);
-	}
-}
-
-
 
 
 // デストラクタ

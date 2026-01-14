@@ -11,6 +11,8 @@
 #include <cmath>
 #include <list>
 #include <vector>
+#include <functional>
+
 
 struct Spark {
 	KamataEngine::Vector3 pos;
@@ -68,9 +70,11 @@ private:
 	KamataEngine::Model* modelSkydome_ = nullptr;
 	KamataEngine::Model* modelBlock_ = nullptr;
 
+
 	KamataEngine::Camera camera_;
 	KamataEngine::DebugCamera* debugCamera_ = nullptr;
 	bool isDebugCameraActive = false;
+
 
 	Player* player_ = nullptr;
 	std::list<Enemy*> enemies_;
@@ -93,10 +97,7 @@ private:
 	ResultScene::Kind resultKind_ = ResultScene::Kind::GameOver;
 
 	std::vector<Spark> sparks_;
-	KamataEngine::WorldTransform wtFirework_;
 	KamataEngine::WorldTransform wtSpark_;
-	std::vector<WorldTransform> sparkWTs_;
-	std::vector<WorldTransform> fireworkWTs_;
 
 	// ★ ポーズ
 	bool paused_ = false;
@@ -119,56 +120,10 @@ private:
 	// ★ ここを private に
 	void HandlePauseMenuInput();
 
-	// ★ ストック（最大5）
-	static constexpr int kMaxStock = 5;
-	int fireworkStock_ = 0;
-
-	// ★ UI用スプライト
-	KamataEngine::Sprite* stockSlot_[kMaxStock] = {};
-
-	// ★ ヘルパ
-	void AddStock_(int n = 1);
-	void UseStock_();
-	void ActivateSuperFirework_(); // Qで発動（画面内大爆発）
 	void DrawStockUI_();           // ストックUI描画
 
 	KamataEngine::WorldTransform wtPickup_; 
 	void CleanupDeadEnemies_();
-
-	// --- GameScene メンバに追加 ---
-	static constexpr int kRhythmSeg_ = 64;          // 円の分割数（増やすほど滑らか）
-	uint32_t whiteTexRhythm_ = 0;                   // 1x1 白テクスチャ
-	std::vector<KamataEngine::Sprite*> ringDots_;   // 伸びるリング
-	std::vector<KamataEngine::Sprite*> targetDots_; // 目標リング
-
-// 既存 UIRing に追加
-	struct UIRing {
-		float t = 0.0f, life = 0.5f;
-		float r0 = 0.0f, r1 = 120.0f;
-		KamataEngine::Vector4 col{1, 1, 1, 1};
-		bool shatter = false; // ★寿命で円周が飛び散る
-		bool done = false;    // ★一度だけ実行
-	};
-
-
-
-	std::vector<UIRing> uiRings_;
-
-	struct UISpark {
-		KamataEngine::Vector2 pos, vel;
-		float t = 0.0f, life = 0.5f;
-		float drag = 0.985f, gravity = 0.0f; // HUDなので0でOK
-		KamataEngine::Vector4 col{1, 1, 1, 1};
-		float size = 3.0f;
-	};
-	std::vector<UISpark> uiSparks_;
-
-
-// GameScene.h の private: 末尾あたり
-	void InitRhythmUI_();
-	void UpdateRhythmUI_(); // ★追加
-	void DrawRhythmUI_();
-	void SpawnUIBurst_(Judge j); // ★追加
 
 	struct Lantern {
 		Vector3 pos;
@@ -249,8 +204,6 @@ private:
 	// --- ライフUI ---
 	uint32_t texHeartOn_ = 0;
 	uint32_t texHeartOff_ = 0;
-	KamataEngine::Sprite* spHeartOn_ = nullptr;
-	KamataEngine::Sprite* spHeartOff_ = nullptr;
 
 	// ハート表示設定
 	int lifeIconSize_ = 28; // 1個のサイズ(px)
@@ -260,7 +213,81 @@ private:
 
 	void DrawLifeUI_(); // 宣言
 
+	Enemy* FindNearestEnemy_(const KamataEngine::Vector3& from, float radius);
+
+	void TickThunder_(float dt);
+
 	// GameScene.h
 	std::vector<KamataEngine::Sprite*> lifeOn_;
 	std::vector<KamataEngine::Sprite*> lifeOff_;
+
+	// --- タグ/ロックオン ---
+	Enemy* lockOn_ = nullptr; // 今ロックしてる敵
+	float lockRadius_ = 6.0f; // ロック可能距離（ワールド）
+	bool lockHold_ = false;   // ロック入力中（任意）
+
+	// --- 雷撃（自動攻撃） ---
+	float thunderCD_ = 0.0f;        // 雷撃クールダウン
+	float thunderInterval_ = 0.12f; // 雷撃の間隔（強さ調整）
+	int thunderDamage_ = 1;         // 1ヒットのダメージ
+
+	// 演出（任意）
+	struct ThunderFX {
+		KamataEngine::Vector3 pos;
+		float life;
+	};
+	std::vector<ThunderFX> thunderFX_;
+	KamataEngine::WorldTransform wtThunderFX_;
+
+	// --- プレイヤー弾 ---
+	struct PlayerBullet {
+		KamataEngine::Vector3 pos;
+		KamataEngine::Vector3 vel;
+		float r = 0.18f;   // 当たり半径
+		float life = 1.5f; // 寿命
+		int damage = 1;
+
+		float scale = 0.35f; // ★追加：描画スケール
+	};
+
+
+	std::vector<PlayerBullet> playerBullets_;
+	KamataEngine::WorldTransform wtPlayerBullet_; // 描画用（使い回し）
+
+	void SpawnPlayerBullet_(const KamataEngine::Vector3& p, int facingSign);
+	void UpdatePlayerBullets_(float dt);
+	void DrawPlayerBullets_();
+
+	// --- 超電磁砲（レールガン） ---
+	struct Railgun {
+		bool active = false;
+		float t = 0.0f;         // 経過
+		float duration = 0.18f; // 表示/判定時間
+		KamataEngine::Vector3 origin{};
+		int dir = +1;            // 右:+1 左:-1
+		float length = 18.0f;    // 射程（ワールド）
+		float thickness = 0.20f; // 当たり幅（簡易）
+		int damage = 3;
+	};
+	Railgun railgun_;
+
+	void ActivateRailgun_(const KamataEngine::Vector3& origin, int facingSign);
+	void UpdateRailgun_(float dt);
+	void DrawRailgun_();
+	void CheckRailgunHit_(); // 敵に当てる
+
+	void SpawnPlayerBulletScaled_(const Vector3& p, int facingSign, float charge01);
+
+	void HandlePlayerAttackRequest_(float dt);
+
+	// --- ボスHP UI ---
+	KamataEngine::Sprite* bossHpBack_ = nullptr;
+	KamataEngine::Sprite* bossHpFill_ = nullptr;
+
+	float bossHpBarW_ = 320.0f;
+	float bossHpBarH_ = 18.0f;
+	float bossHpMarginR_ = 22.0f;
+	float bossHpMarginT_ = 18.0f;
+
+	void DrawBossHPUI_();
 };

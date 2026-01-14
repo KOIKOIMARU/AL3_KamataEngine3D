@@ -16,28 +16,6 @@
 class MapChipField;
 class Enemy;
 
-// 追加：花火タイプ
-enum class FireworkType { Rocket, Burst, Pierce };
-
-// 判定
-enum class Judge { Perfect, Good, Offbeat };
-
-// 追加：花火弾
-struct Firework {
-	KamataEngine::Vector3 pos;
-	KamataEngine::Vector3 vel;
-	float life;   // 秒
-	float radius; // 当たり半径
-	FireworkType type;
-	// ▼ ここから追加
-	int damage = 1;     // 与ダメ（Rocket で伸ばす）
-	uint8_t tier = 1;   // Offbeat=0, Good=1, Perfect=2（Burst強度）
-	int burstCount = 0; // 爆散の子弾数
-	float burstSpd = 12.0f;
-	float burstLife = 0.45f;
-	float burstRad = 0.50f;
-};
-
 /// <summary>
 /// 自キャラ
 /// </summary>
@@ -48,6 +26,8 @@ public:
 		bool isHitCeiling = false; // 天井衝突フラグ
 		bool isHitGround = false;  // 着地フラグ
 		bool isHitWall = false;    // 壁接触フラグ
+		bool hitWallRight = false; // 右側の壁に当たった
+		bool hitWallLeft = false;  // 左側の壁に当たった
 		Vector3 move = {0.0f, 0.0f, 0.0f}; // 実際に移動できた量
 	};
 
@@ -59,7 +39,21 @@ public:
 		kNumCorner    // 要素数
 	};
 
+	enum class NormalShotType {
+		None,
+		Tap,    // 通常弾
+		Charge, // チャージ弾
+	};
 
+	NormalShotType ConsumeNormalShotRequest() {
+		NormalShotType t = normalShotReq_;
+		normalShotReq_ = NormalShotType::None;
+		return t;
+	}
+
+	int GetAmmo() const { return ammo_; }
+	bool IsReloading() const { return reloadTimer_ > 0.0f; }
+	float GetCharge01() const { return std::clamp(chargeTimer_ / kChargeSec_, 0.0f, 1.0f); }
 
 
 	// デストラクタ
@@ -123,39 +117,13 @@ public:
 
 	float EaseOut(float start, float end, float t);
 
-	  // 花火の読み取り用
-	const std::vector<Firework>& GetFireworks() const { return fireworks_; }
-	std::vector<Firework>& GetFireworks() { return fireworks_; } // 必要なら
-
-	// 変身形態（今回はRocket固定でOK）
-	void SetForm(FireworkType t) { currentForm_ = t; }
-
-	struct RhythmVis {
-		float ringR;
-		float targetR;
-		float phase01;
-	};
-	RhythmVis GetRhythmVis() const;
-
-	 bool IsAttackHolding() const { return attackHolding_; } // UI用
-
-
-
-// 判定イベント
-	 struct UIShotEvent {
-		 Judge judge;
-		 bool hasAnchor = false;      // 角度が有効か
-		 float anchorAngleRad = 0.0f; // UI中心基準のラジアン
-	 };
-
-	  // UIショットイベントを取り出してクリア
-	 std::vector<UIShotEvent> ConsumeUIShotEvents() {
-		 auto out = uiShotEvents_;
-		 uiShotEvents_.clear();
-		 return out;
-	 }
 
 	 int GetHP() const { return hp_; }
+
+	 // 右向き:+1 / 左向き:-1 を返す
+	 int GetFacingDir() const { return (lrDirection_ == LRDirection::kRight) ? +1 : -1; }
+
+
 	 bool IsInvincible() const { return invTimer_ > 0.0f; }
 
 	 void SyncTransformOnly();
@@ -163,20 +131,50 @@ public:
 	 // Player.h (public:)
 	 void ApplyDamage(int dmg = 1, const KamataEngine::Vector3* fromWorldPos = nullptr);
 
-	     // 兵装切替：Eキーで使う
-	 void CycleFormNext();
+bool ConsumeRailgunRequest() {
+		 if (!IsOverdrive()) {
+			 return false;
+		 }
 
-	    struct BurstRequest {
-		 KamataEngine::Vector3 pos;
-		 int num;
-		 float spd;
-		 float life;
-		 float rad;
+		 // オーバードライブ中は通常攻撃入力を超電磁砲に変換
+		 if (normalShotReq_ != NormalShotType::None) {
+			 normalShotReq_ = NormalShotType::None;
+
+			 spGauge_ = std::max(0.0f, spGauge_ - kOverdriveDrainPerShot_);
+			 if (spGauge_ <= 0.0f) {
+				 powerState_ = PowerState::Normal;
+			 }
+			 return true;
+		 }
+
+		 return false;
+	 }
+
+
+
+	 int GetFacingSign() const { return (lrDirection_ == LRDirection::kRight) ? +1 : -1; }
+	 bool IsOnWall() const { return onWall_; }
+
+	 float GetSPGauge01() const { return spGauge_; }
+	 bool IsOverdrive() const { return powerState_ == PowerState::RailgunOverdrive; }
+
+	 void AddSP(float v) { spGauge_ = std::clamp(spGauge_ + v, 0.0f, 1.0f); }
+
+	 // public
+	 bool ConsumeLaserRequest();
+
+	 // Player.h の public: に追加
+	 struct NormalShotRequest {
+		 bool fire = false;     // 発射する？
+		 float charge01 = 0.0f; // 0..1（チャージ量）
 	 };
 
-	 // GameScene側から「爆散予定」を積む用（次フレームSpawn）
-	 void QueueBurstAt(const KamataEngine::Vector3& p, int num, float spd, float life, float rad) { pendingBursts_.push_back({p, num, spd, life, rad}); }
-
+	 // Player.h の public: に追加
+	 NormalShotRequest ConsumeNormalShotRequestEx() {
+		 NormalShotRequest r = normalShotReqEx_;
+		 normalShotReqEx_ = {};
+		 return r;
+	 }
 
 
  private:
@@ -197,10 +195,10 @@ public:
 
 	float turnFirstRotationY_ = 0.0f;                // 旋回開始時の角度
 	float turnTimer_ = 0.0f;                         // 旋回時間
-	static inline const float kAcceleration = 0.01f; // 移動速度
-	static inline const float kAttenuation = 0.1f;   // 減速率
+	static inline const float kAcceleration = 0.08f; // 移動速度
+	static inline const float kAttenuation = 0.3f;   // 減速率
 	static inline const float kLimitRunSpeed = 0.1f; // 最大速度
-	static inline const float kTimeRun = 0.3f;       // 旋回時間<秒>
+	static inline const float kTimeRun = 0.1f;       // 旋回時間<秒>
 
 	bool onGround_ = true;                                  // 地面にいるかどうか
 	static inline const float kGravityAcceleration = 0.02f; // 重力加速度
@@ -220,66 +218,12 @@ public:
 	// デスフラグ
 	bool isDead_ = false;
 
-
-	    // 追加：花火管理
-	std::vector<Firework> fireworks_;
-	FireworkType currentForm_ = FireworkType::Rocket;
-
-	float fwCooldown_ = 0.0f;                 // 再使用待ち
-	static constexpr float kCD_Rocket = 0.6f; // クールタイム
-	static constexpr float kFW_Speed = 18.0f; // 秒基準（以前と同じ体感速度）
-	static constexpr float kFW_Life = 1.2f;   // 生存時間
-
-	void SpawnRocket_(); // 1種類だけ先に実装
-
 	// QoL: ジャンプ改善
 	float coyoteTimer_ = 0.0f;                         // 地面を離れてからの猶予
 	float jumpBuffer_ = 0.0f;                          // 先行入力
 	static inline const float kCoyoteTime = 0.10f;     // 秒
 	static inline const float kJumpBufferTime = 0.10f; // 秒
 
-	// rhythm_ に追記
-	struct Rhythm {
-		float bpm = 120.0f;
-		float secPerBeat = 0.0f;
-		float timer = 0.0f;
-
-		// 可視リング設定
-		float rStart = 16.0f;
-		float rEnd = 120.0f;
-		float rTarget = 84.0f;     // 目標半径（UI上の円）
-		float tolPerfectPx = 6.0f; // PERFECT ±px
-		float tolGoodPx = 14.0f;   // GOOD    ±px
-
-		// ★押した瞬間にゼロから進むローカル時間
-		float holdTimer = 0.0f;
-		// 何拍後を狙うか（1拍後がデフォ）
-		float targetOffsetBeats = 0.85f; // 1拍の85%あたり
-
-		bool pending = false;
-		FireworkType pendingType = FireworkType::Rocket;
-
-		// Rhythm の初期値
-
-		float resetSlackSec = 0.08f;     // 80ms くらいの猶予
-
-	} rhythm_;
-
-
-	// ▼ long-press用
-	bool attackHolding_ = false;
-	FireworkType holdingType_ = FireworkType::Rocket;
-	bool prevPushAttack_ = false; // 直前フレームの押下状態
-
-	void FireByJudge(FireworkType type, Judge j);
-	void SpawnRocketRated_(Judge j);
-
-
-	std::vector<UIShotEvent> uiShotEvents_;
-	void EmitUIEvent_(Judge j, bool hasAnchor = false, float angle = 0.0f) { uiShotEvents_.push_back({j, hasAnchor, angle}); }
-
-	    bool IsBlocked_(const KamataEngine::Vector3& p) const;
-	bool IsOutOfWorld_(const KamataEngine::Vector3& p, float margin = 1.0f) const;
 
 	   // --- 被弾まわり ---
 	int hp_ = 3;
@@ -288,18 +232,85 @@ public:
 	static constexpr float kKnockX = 0.22f;   // ノックバックX
 	static constexpr float kKnockY = 0.35f;   // ノックバックY
 
-	static inline const float kMuzzleForward = kWidth * 0.55f;   // 前方オフセット（そのまま）
-	static inline const float kMuzzleYOffset = -kHeight * 0.20f; // ★下げる（例: -30%）
-
 	void TakeHit_(const KamataEngine::Vector3& fromPos);
 
-	    // 新しい発射バリエーション
-	void SpawnBurstRated_(Judge j);
-	void SpawnPierceRated_(Judge j);
+	// --- ジャンプ系 ---
+	int jumpCount_ = 0;
+	static constexpr int kMaxJump_ = 2;
 
-	// 爆散の実体生成（小弾をばら撒く）※ループ外で呼ぶ
-	void BurstExplode_(const KamataEngine::Vector3& center, int num = 12, float spd = 12.0f, float life = 0.45f, float rad = 0.50f);
+	static inline const float kAirAcceleration = 0.006f; // 地上より弱く
+	static inline const float kAirControlRate = 0.98f;   // 空中減衰は弱め
 
-	// その場で追加せずループ後に処理するためのキュー
-	std::vector<BurstRequest> pendingBursts_;
+
+	// --- 壁 ---
+	bool onWallL_ = false;
+	bool onWallR_ = false;
+	bool onWall_ = false;
+	static constexpr float kWallSlideSpeed_ = -0.08f; // 落下速度を制限（好み）
+	static constexpr float kWallJumpX_ = 0.22f;
+	static constexpr float kWallJumpY_ = 0.42f;
+	static constexpr float kWallStickTime_ = 0.12f; // 壁に触れた直後の猶予
+	float wallStickTimer_ = 0.0f;
+
+	// --- ダッシュ ---
+	bool isDashing_ = false;
+	float dashTimer_ = 0.0f;
+	float dashCool_ = 0.0f;
+	static constexpr float kDashSec_ = 0.16f;
+	static constexpr float kDashCoolSec_ = 2.00f;
+	float dashStartX_ = 0.0f;                     // ★追加：開始X
+	static constexpr float kDashDistance_ = 6.0f; // ★追加：移動距離（ワールド単位で調整）
+	static constexpr float kDashSpeed_ = 0.28f;
+
+	// --- 攻撃入力通知（GameSceneへ）---
+	float shootCool_ = 0.0f;
+	static constexpr float kShootCoolSec_ = 0.12f;
+
+
+	// --- SPゲージ / 超電磁砲モード ---
+	enum class PowerState {
+		Normal,
+		RailgunOverdrive,
+	};
+	PowerState powerState_ = PowerState::Normal;
+
+	float spGauge_ = 0.0f; // 0.0f ～ 1.0f
+	static constexpr float kSPMax_ = 1.0f;
+
+	// 溜まり方（調整用）
+	static constexpr float kSPGainPerHit_ = 0.08f;   // 雑魚に1発当てたら+0.08 みたいな
+	static constexpr float kSPGainBossRate_ = 0.35f; // ボスは吸収量を減らす
+
+	// 減り方（調整用）
+	static constexpr float kOverdriveDrainPerSec_ = 0.35f;  // 1秒で0.35減る
+	static constexpr float kOverdriveDrainPerShot_ = 0.06f; // 発射ごとに減る（好み）
+
+	// --- 通常攻撃：弾数 / リロード / チャージ ---
+	int ammo_ = 12;
+	static constexpr int kAmmoMax_ = 12;
+
+	float reloadTimer_ = 0.0f;
+	static constexpr float kReloadSec_ = 1.0f;      // リロード時間（好みで）
+	static constexpr float kReloadCoolLock_ = 0.0f; // 追加で硬直入れたいなら
+
+	bool isCharging_ = false;
+	float chargeTimer_ = 0.0f;
+	static constexpr float kChargeSec_ = 0.6f;     // フルチャージまで
+	static constexpr float kMinChargeSec_ = 0.15f; // これ未満は通常弾扱い
+
+	NormalShotType normalShotReq_ = NormalShotType::None;
+
+	// --- レーザー攻撃（弾数/リロード/チャージ無関係）---
+	float laserCool_ = 0.0f;
+	static constexpr float kLaserCoolSec_ = 0.35f;
+
+	bool wantLaser_ = false;
+
+	// --- 攻撃入力用 ---
+	bool wasChargeButtonDown_ = false;
+
+	// Player.h の private: に追加
+	NormalShotRequest normalShotReqEx_{};
+
+
 };
