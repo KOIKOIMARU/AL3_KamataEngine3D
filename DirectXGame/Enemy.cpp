@@ -107,35 +107,29 @@ void Enemy::Update() {
 		dir_ = wantDir;
 	}
 
-	tagTimer_ = std::max(0.0f, tagTimer_ - dt);
-	if (tagTimer_ <= 0.0f)
-		tagCount_ = 0;
-
-
 	worldTransform_.rotation_.y = (dir_ > 0) ? +std::numbers::pi_v<float> / 2.0f : -std::numbers::pi_v<float> / 2.0f;
 
 	UpdateWorldTransform(worldTransform_);
 }
 
 void Enemy::Draw() {
-	// タグ中なら点滅（0.1秒周期）
-	if (tagCount_ > 0) {
-		float t = tagTimer_;
-		bool blink = (fmodf(t, 0.10f) < 0.05f);
-		if (blink) {
-			// 何かしら見た目変えたい
-			// 例: scaleを少しだけ膨らませる（色が無理ならこれが確実）
-			auto backup = worldTransform_.scale_;
-			worldTransform_.scale_ = {backup.x * 1.08f, backup.y * 1.08f, backup.z * 1.08f};
-			UpdateWorldTransform(worldTransform_);
-			model_->Draw(worldTransform_, *camera_);
-			worldTransform_.scale_ = backup;
-			UpdateWorldTransform(worldTransform_);
+	if (hitFlash_) {
+		constexpr float kFlashTotal = 0.10f;          // ApplyDamageで入れてる値と合わせる
+		float elapsed = kFlashTotal - hitFlashTimer_; // 経過時間
+
+		// 例：12回/秒で点滅（= 0.10秒なら1.2回くらいなので、もっと増やす）
+		// 0.10秒で「4回点滅」させたいなら 40Hz くらいが必要
+		const float blinkHz = 40.0f; // ★ここを調整（30～60あたりが気持ちいい）
+
+		int phase = (int)(elapsed * blinkHz * 2.0f); // *2でON/OFF切り替え
+		if ((phase & 1) == 0) {
 			return;
 		}
 	}
+
 	model_->Draw(worldTransform_, *camera_);
 }
+
 
 
 Vector3 Enemy::GetWorldPosition() const {

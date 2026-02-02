@@ -131,26 +131,6 @@ public:
 	 // Player.h (public:)
 	 void ApplyDamage(int dmg = 1, const KamataEngine::Vector3* fromWorldPos = nullptr);
 
-bool ConsumeRailgunRequest() {
-		 if (!IsOverdrive()) {
-			 return false;
-		 }
-
-		 // オーバードライブ中は通常攻撃入力を超電磁砲に変換
-		 if (normalShotReq_ != NormalShotType::None) {
-			 normalShotReq_ = NormalShotType::None;
-
-			 spGauge_ = std::max(0.0f, spGauge_ - kOverdriveDrainPerShot_);
-			 if (spGauge_ <= 0.0f) {
-				 powerState_ = PowerState::Normal;
-			 }
-			 return true;
-		 }
-
-		 return false;
-	 }
-
-
 
 	 int GetFacingSign() const { return (lrDirection_ == LRDirection::kRight) ? +1 : -1; }
 	 bool IsOnWall() const { return onWall_; }
@@ -162,6 +142,8 @@ bool ConsumeRailgunRequest() {
 
 	 // public
 	 bool ConsumeLaserRequest();
+
+	 bool ConsumeRailgunRequest();
 
 	 // Player.h の public: に追加
 	 struct NormalShotRequest {
@@ -176,6 +158,7 @@ bool ConsumeRailgunRequest() {
 		 return r;
 	 }
 
+	 void SetAttackLock(bool lock);
 
  private:
 	// ワールド変換データ
@@ -312,5 +295,5 @@ bool ConsumeRailgunRequest() {
 	// Player.h の private: に追加
 	NormalShotRequest normalShotReqEx_{};
 
-
+	bool attackLock_ = false;
 };

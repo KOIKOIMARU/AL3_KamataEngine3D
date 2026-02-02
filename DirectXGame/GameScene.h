@@ -12,13 +12,8 @@
 #include <list>
 #include <vector>
 #include <functional>
+#include <random>
 
-
-struct Spark {
-	KamataEngine::Vector3 pos;
-	KamataEngine::Vector3 vel;
-	float life;
-};
 
 class GameScene {
 public:
@@ -33,7 +28,7 @@ public:
 	void GenerateBlocks();
 	void CheckAllCollision();
 	inline bool IsCollisionAABB(const AABB& a, const AABB& b);
-	void UpdatePlayPhase();
+	void UpdatePlayPhase(float dt, float dtFx);
 	void UpdateDeathPhase();
 	void ChangePhase();
 
@@ -45,8 +40,6 @@ public:
 	enum class ExitTo { None, RetryGame, Title, Result };
 	ExitTo GetExitTo() const { return exitTo_; }
 
-	// 爆発ヘルパ
-	void SpawnExplosion_(const KamataEngine::Vector3& center, int num, float speed, float lifeSec);
 
 	using ExitHook = std::function<void(ExitTo)>;
 	void SetOnExitBegin(ExitHook cb) { onExitBegin_ = std::move(cb); }
@@ -96,9 +89,6 @@ private:
 
 	ResultScene::Kind resultKind_ = ResultScene::Kind::GameOver;
 
-	std::vector<Spark> sparks_;
-	KamataEngine::WorldTransform wtSpark_;
-
 	// ★ ポーズ
 	bool paused_ = false;
 	KamataEngine::Sprite* pauseOverlay_ = nullptr;
@@ -125,13 +115,6 @@ private:
 	KamataEngine::WorldTransform wtPickup_; 
 	void CleanupDeadEnemies_();
 
-	struct Lantern {
-		Vector3 pos;
-		float t = 0.0f;    // 経過
-		float life = 2.5f; // 寿命(秒) 適宜
-	};
-	std::vector<Lantern> lanterns_;
-	WorldTransform wtLantern_; // 使い回し
 
 	float superCD_ = 0.0f; // スーパーファイアワーク用の簡易CD
 
@@ -178,12 +161,6 @@ private:
 	// 画面端ワールドRect（カメラ位置・射影から復元）
 	void GetCameraWorldRect_(float z, float& left, float& right, float& bottom, float& top);
 
-	// 必殺：弾幕生成・更新・描画
-	void ActivateDanmakuSuper_();
-	void SpawnDanmaku_(int num, float spd, int bounces, float life);
-	void UpdateDanmakuBullets_(float dt);
-	void DrawDanmakuBullets_();
-
 
 	    // 必殺ゲージ（0.0〜1.0）
 	float spGauge_ = 0.0f;
@@ -215,29 +192,10 @@ private:
 
 	Enemy* FindNearestEnemy_(const KamataEngine::Vector3& from, float radius);
 
-	void TickThunder_(float dt);
 
 	// GameScene.h
 	std::vector<KamataEngine::Sprite*> lifeOn_;
 	std::vector<KamataEngine::Sprite*> lifeOff_;
-
-	// --- タグ/ロックオン ---
-	Enemy* lockOn_ = nullptr; // 今ロックしてる敵
-	float lockRadius_ = 6.0f; // ロック可能距離（ワールド）
-	bool lockHold_ = false;   // ロック入力中（任意）
-
-	// --- 雷撃（自動攻撃） ---
-	float thunderCD_ = 0.0f;        // 雷撃クールダウン
-	float thunderInterval_ = 0.12f; // 雷撃の間隔（強さ調整）
-	int thunderDamage_ = 1;         // 1ヒットのダメージ
-
-	// 演出（任意）
-	struct ThunderFX {
-		KamataEngine::Vector3 pos;
-		float life;
-	};
-	std::vector<ThunderFX> thunderFX_;
-	KamataEngine::WorldTransform wtThunderFX_;
 
 	// --- プレイヤー弾 ---
 	struct PlayerBullet {
@@ -261,14 +219,19 @@ private:
 	// --- 超電磁砲（レールガン） ---
 	struct Railgun {
 		bool active = false;
-		float t = 0.0f;         // 経過
-		float duration = 0.18f; // 表示/判定時間
-		KamataEngine::Vector3 origin{};
-		int dir = +1;            // 右:+1 左:-1
-		float length = 18.0f;    // 射程（ワールド）
-		float thickness = 0.20f; // 当たり幅（簡易）
+		float t = 0.0f;
+		float duration = 0.18f;
+		Vector3 origin{};
+		int dir = +1;
+		float length = 18.0f;
+		float thickness = 0.20f;
 		int damage = 3;
+		bool didHit = false; // この発射でダメージを与えたか
+
+		// ★追加：同一発射での多重抽選防止
+		bool rolled = false;
 	};
+
 	Railgun railgun_;
 
 	void ActivateRailgun_(const KamataEngine::Vector3& origin, int facingSign);
@@ -290,4 +253,79 @@ private:
 	float bossHpMarginT_ = 18.0f;
 
 	void DrawBossHPUI_();
+
+	// --- 超電磁砲RUSH ---
+	bool rushActive_ = false;
+	float rushTimer_ = 0.0f;
+	static constexpr float kRushDuration_ = 10.0f;
+
+	// 抽選演出（簡易フラッシュ）
+	float rushFlash_ = 0.0f; // 0..1
+
+	// RNG（継続抽選用）
+	std::mt19937 rng_{std::random_device{}()};
+
+	// RUSH操作
+	void TryActivateRush_();
+	void UpdateRush_(float dt);
+	bool RollRushContinue_(Enemy* hitEnemy);
+	void OnRushWinFX_();
+
+	void UpdateCutin_(float dt);
+
+	void StartHitstop_(float sec);
+
+	void StartSlowmo_(float scale, float sec);
+
+	// ===== Slow / Hitstop =====
+	float timeScale_ = 1.0f; // 0.0〜1.0（演出用）
+	float timeScaleTarget_ = 1.0f;
+	float timeScaleTimer_ = 0.0f; // スローモ残り秒
+
+	float hitstopTimer_ = 0.0f; // ヒットストップ残り秒（>0 の間は更新ほぼ止める）
+
+	float dtFx_ = 1.0f;
+
+	// ===== Cut-in =====
+	Sprite* cutin_ = nullptr;
+	float cutinTimer_ = 0.0f;
+	float cutinDuration_ = 0.20f; // 0.2秒くらいが気持ちいい
+	bool cutinActive_ = false;
+	Vector2 cutinPos_{-1280.0f, 0.0f}; // 画面左外
+	Vector2 cutinTarget_{0.0f, 0.0f};
+
+	// ===== Cut-in kind =====
+	enum class CutinKind {
+		None,
+		Load,   // 装填
+		Reload, // 再装填
+	};
+	CutinKind cutinKind_ = CutinKind::None;
+
+
+	uint32_t texCutinLoad_ = 0;   // 装填
+	uint32_t texCutinReload_ = 0; // 再装填
+
+	void StartCutin_(CutinKind kind, float duration);
+
+	void RebuildCutinSprite_(uint32_t texHandle);
+
+	// ===== RUSH枠（3D Plane）=====
+	KamataEngine::Model* modelRushFrame_ = nullptr;
+	uint32_t texRushFrame_ = 0;
+	KamataEngine::WorldTransform wtRushFrame_;
+
+	Vector2 cutinSize_{960.0f, 540.0f}; // 好みで調整
+	Vector2 cutinTargetPos_{0.0f, 0.0f};
+
+
+	float rushFrameAlpha_ = 0.0f;
+	float rushFramePhase_ = 0.0f;
+
+	// 設定（好みで調整）
+	float rushFrameDist_ = 1.0f;  // カメラからどれだけ手前に出すか（ワールド単位）
+	float rushFrameScale_ = 8.0f; // 画面を覆う大きさ（FOVやdistに合わせて調整）
+
+	void UpdateRushFrame3D_(float dt);
+	void DrawRushFrame3D_();
 };

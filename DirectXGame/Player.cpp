@@ -87,19 +87,25 @@ void Player::Update() {
 }
 
 void Player::Draw() {
-	// 無敵中は点滅（20Hz相当）
+	SyncTransformOnly(); // ← これを先頭に入れて確実に同期
 	if (invTimer_ > 0.0f) {
 		int blink = static_cast<int>(invTimer_ * 20.0f) & 1;
-		if (blink == 0) {
+		if (blink == 0)
 			return;
-		} // 1フレームおきに非表示
 	}
 	model_->Draw(worldTransform_, *camera_);
 }
+ 
 
 void Player::MoveInput() {
 	const float dt = 1.0f / 60.0f;
 	auto* in = Input::GetInstance();
+
+	    // ★攻撃中ロック：一切操作不可
+	if (attackLock_) {
+		return;
+	}
+
 
 	// =========================
 	// 入力バッファ更新
@@ -607,13 +613,7 @@ void Player::HandleWallCollision(const CollisionMapInfo& info) {
 
 
 
-Vector3 Player::GetWorldPosition() {
-	Vector3 worldPos;
-	worldPos.x = worldTransform_.matWorld_.m[3][0]; // Tx
-	worldPos.y = worldTransform_.matWorld_.m[3][1]; // Ty
-	worldPos.z = worldTransform_.matWorld_.m[3][2]; // Tz
-	return worldPos;
-}
+Vector3 Player::GetWorldPosition() { return worldTransform_.translation_; }
 
 AABB Player::GetAABB() {
 	Vector3 worldPos = GetWorldPosition();
@@ -701,6 +701,35 @@ bool Player::ConsumeLaserRequest() {
 	bool r = wantLaser_;
 	wantLaser_ = false;
 	return r;
+}
+
+bool Player::ConsumeRailgunRequest() {
+	if (!IsOverdrive()) {
+		return false;
+	}
+
+	// Ex方式の通常ショット要求をレールガンに変換
+	if (normalShotReqEx_.fire) {
+		normalShotReqEx_ = {}; // 消費
+
+		spGauge_ = std::max(0.0f, spGauge_ - kOverdriveDrainPerShot_);
+		if (spGauge_ <= 0.0f) {
+			powerState_ = PowerState::Normal;
+		}
+		return true;
+	}
+	return false;
+}
+
+void Player::SetAttackLock(bool lock) {
+	attackLock_ = lock;
+
+	if (attackLock_) {
+		// ★撃ってる間は慣性も止める（重み出る）
+		velocity_.x = 0.0f;
+		// 空中で撃てるなら、yは止めない方が自然（落下は継続）
+		// velocity_.y = 0.0f; // 空中停止したいならON
+	}
 }
 
 

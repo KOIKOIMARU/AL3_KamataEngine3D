@@ -78,7 +78,6 @@ void GameScene::Initialize() {
 
 	wtPlayerBullet_.Initialize();
 
-	wtSpark_.Initialize();
 	wtPickup_.Initialize();
 
 
@@ -157,8 +156,6 @@ void GameScene::Initialize() {
 
 	phase_ = Phase::kPlay;        
 
-	wtLantern_.Initialize();
-
 	fade_ = Sprite::Create(white, {0, 0}, {0, 0, 0, 1});
 	fade_->SetSize({1280, 720});
 
@@ -182,6 +179,8 @@ void GameScene::Initialize() {
 	texHeartOn_ = TextureManager::Load("heart_on.png");
 	texHeartOff_ = TextureManager::Load("heart_off.png");
 
+
+
 	const int maxHp = 3; // できれば Player から取得したい
 	lifeOn_.clear();
 	lifeOff_.clear();
@@ -200,6 +199,27 @@ void GameScene::Initialize() {
 		lifeOff_.push_back(off);
 		x += lifeIconSize_ + lifeIconGap_;
 	}
+
+// ===== Cut-in textures =====
+	texCutinLoad_ = TextureManager::Load("souten.png");      // 装填
+	texCutinReload_ = TextureManager::Load("saisouten.png"); // 再装填
+
+	// 最初は装填でSpriteを作っておく（α=0なので見えない）
+	cutin_ = Sprite::Create(texCutinLoad_, {0, 0}, {1, 1, 1, 0});
+	cutin_->SetSize({1280, 720});
+
+	// ===== RUSH枠（3D）初期化 =====
+	modelRushFrame_ = KamataEngine::Model::CreateFromOBJ("cube", true);
+	// ↑ resources/frame/frame.obj を読む想定
+	// 例：resources/frame/frame.obj ではなく frame_plane.obj にしたいならフォルダ名合わせて
+
+	texRushFrame_ = TextureManager::Load("uvChecker.png");
+
+	wtRushFrame_.Initialize();
+	wtRushFrame_.scale_ = {rushFrameScale_, rushFrameScale_, 1.0f};
+
+	rushFrameAlpha_ = 0.0f;
+	rushFramePhase_ = 0.0f;
 }
 
 void GameScene::Update() {
@@ -209,10 +229,13 @@ void GameScene::Update() {
 		// デバッグカメラの有効/無効を切り替える
 		isDebugCameraActive = !isDebugCameraActive;
 	}
+	spGauge_ = 1.0f; // ★常に満タン固定
+
 
 	#endif 
 
-	  const float dt = 1.0f / 60.0f;
+	const float dt = 1.0f / 60.0f;
+	dtFx_ = dt * timeScale_;
 
 	// フェード駆動
 	if (fadeDir_ != 0) {
@@ -233,6 +256,36 @@ void GameScene::Update() {
 		}
 	}
 
+	// ★ Cut-in中はゲーム進行を止めて、表示だけ更新
+	if (cutinActive_) {
+		cutinTimer_ -= dt;
+		if (cutinTimer_ <= 0.0f) {
+			cutinActive_ = false;
+			cutinTimer_ = 0.0f;
+		}
+
+		// ★ここ追加：演出だけ更新する
+		UpdateCutin_(dt);
+
+		// カメラだけ更新（見た目用）
+		if (isDebugCameraActive) {
+			debugCamera_->Update();
+			camera_.matView = debugCamera_->GetViewMatrix();
+			camera_.matProjection = debugCamera_->GetProjectionMatrix();
+			camera_.TransferMatrix();
+		} else {
+			camera_.UpdateMatrix();
+		}
+
+		player_->SyncTransformOnly();
+		for (auto* e : enemies_)
+			if (e)
+				e->SyncTransformOnly();
+
+		return;
+	}
+
+
 	    // ★ Pでポーズ切替
 	if (Input::GetInstance()->TriggerKey(DIK_P)) {
 		paused_ = !paused_;
@@ -252,6 +305,36 @@ void GameScene::Update() {
 		HandlePauseMenuInput(); // ★ ここでメニュー操作
 		return;                 // それ以外の更新は止める
 	}
+
+	// ===== Slow / Hitstop update =====
+	if (hitstopTimer_ > 0.0f) {
+		hitstopTimer_ = std::max(0.0f, hitstopTimer_ - dt);
+
+		// 見た目だけ更新（カメラ行列転送）
+		if (isDebugCameraActive) {
+			debugCamera_->Update();
+			camera_.matView = debugCamera_->GetViewMatrix();
+			camera_.matProjection = debugCamera_->GetProjectionMatrix();
+			camera_.TransferMatrix();
+		} else {
+			camera_.UpdateMatrix();
+		}
+		return; // ★ゲーム進行は止める
+	}
+
+	if (timeScaleTimer_ > 0.0f) {
+		timeScaleTimer_ = std::max(0.0f, timeScaleTimer_ - dt);
+		if (timeScaleTimer_ <= 0.0f) {
+			timeScaleTarget_ = 1.0f;
+		}
+	}
+
+	// ふわっと変化
+	timeScale_ = std::lerp(timeScale_, timeScaleTarget_, 0.20f);
+
+	// 演出用dt
+	dtFx_ = dt * timeScale_; // ★メンバにしておく（float dtFx_ を GameSceneに追加）
+
 
 	if (spGaugeFill_) {
 		const float maxW = 200.0f;
@@ -290,7 +373,7 @@ void GameScene::Update() {
 	}
 
 	case Phase::kPlay:
-		UpdatePlayPhase();
+		UpdatePlayPhase(dt, dtFx_);
 		break;
 	case Phase::kDeath:
 		UpdateDeathPhase();
@@ -309,12 +392,14 @@ void GameScene::Draw() {
 	// ===== 3Dパス（モデル）================================================
 	Model::PreDraw(dx->GetCommandList());
 
-	// プレイヤー
+	// ①背景（天球）
+	skydome_.Draw();
+
+	// ②通常の3D
 	if (phase_ == Phase::kPlay || phase_ == Phase::kFadeIn) {
 		player_->Draw();
 	}
 
-	// 敵
 	for (Enemy* enemy : enemies_) {
 		if (enemy && !enemy->IsDead()) {
 			enemy->Draw();
@@ -323,36 +408,8 @@ void GameScene::Draw() {
 
 	if (phase_ == Phase::kDeath && deathParticles_) {
 		deathParticles_->Draw();
-		
 	}
 
-	// スパーク
-	for (const auto& s : sparks_) {
-		wtSpark_.translation_ = s.pos;
-		wtSpark_.scale_ = {0.6f, 0.6f, 0.6f};
-		UpdateWorldTransform(wtSpark_);
-		particleModel_->Draw(wtSpark_, camera_);
-	}
-
-	// 提灯
-	for (const auto& L : lanterns_) {
-		float bob = std::sin(L.t * 6.0f) * 0.06f;
-		wtLantern_.translation_ = {L.pos.x, L.pos.y + bob, L.pos.z};
-		wtLantern_.scale_ = {0.5f, 0.5f, 0.5f};
-		UpdateWorldTransform(wtLantern_);
-		particleModel_->Draw(wtLantern_, camera_);
-	}
-
-	// 雷エフェクト
-	for (auto& fx : thunderFX_) {
-		wtThunderFX_.translation_ = fx.pos;
-		wtThunderFX_.scale_ = {0.9f, 0.9f, 0.9f};
-		UpdateWorldTransform(wtThunderFX_);
-		particleModel_->Draw(wtThunderFX_, camera_);
-	}
-
-
-	// ブロック
 	for (auto& line : worldTransformBlocks_) {
 		for (WorldTransform* wt : line) {
 			if (!wt)
@@ -362,18 +419,14 @@ void GameScene::Draw() {
 		}
 	}
 
-	// 自弾・敵弾
-	// 自弾・敵弾
 	if (phase_ == Phase::kPlay) {
-		DrawPlayerBullets_(); // ★追加
-		DrawRailgun_();       // ★追加（ビーム表示）
-		DrawDanmakuBullets_();
+		DrawPlayerBullets_();
+		DrawRailgun_();
 		DrawEnemyBullets_();
 	}
 
-
-	// ★天球は一番最後に（ZWrite=false 推奨）
-	skydome_.Draw();
+	// ③最後：RUSH枠（3D）
+	DrawRushFrame3D_();
 
 	Model::PostDraw(); // ← これ必須！
 
@@ -383,6 +436,18 @@ void GameScene::Draw() {
 	DrawLifeUI_();  // ★← これを追加（ライフ左上）
 	DrawStockUI_(); // SPゲージ（左下）
 	DrawBossHPUI_();
+
+	if (cutin_ && cutinActive_) {
+		cutin_->Draw();
+	}
+
+
+	if (rushFlash_ > 0.0f && fade_) {
+		// fade_ を白フラッシュとして一瞬だけ使う（色だけ変える）
+		fade_->SetColor({1, 1, 1, rushFlash_ * 0.65f});
+		fade_->Draw();
+		// その後、いつもの黒フェードを描くなら SetColor を戻す（下の既存処理が黒にするなら不要）
+	}
 
 
 	if (paused_ && pauseOverlay_) {
@@ -435,6 +500,30 @@ GameScene::~GameScene() {
 	delete spGaugeBack_;
 	delete spGaugeFill_;
 	spGaugeBack_ = spGaugeFill_ = nullptr;
+
+	delete cutin_;
+	cutin_ = nullptr;
+
+
+	delete modelRushFrame_;
+	modelRushFrame_ = nullptr;
+
+
+	delete fgOverlay_;
+	fgOverlay_ = nullptr;
+
+	delete bossHpBack_;
+	bossHpBack_ = nullptr;
+	delete bossHpFill_;
+	bossHpFill_ = nullptr;
+
+	for (auto* s : lifeOn_)
+		delete s;
+	for (auto* s : lifeOff_)
+		delete s;
+	lifeOn_.clear();
+	lifeOff_.clear();
+
 
 	delete fade_; // 追加
 	fade_ = nullptr;
@@ -497,7 +586,6 @@ void GameScene::CheckAllCollision() {
 			AABB ea = e->GetAABB();
 			if (circleRectHit(db.pos, db.r, ea)) {
 				e->ApplyDamage(1);                        // ヒットで1ダメ（調整可）
-				SpawnExplosion_(db.pos, 8, 0.20f, 0.25f); // ちょい火花
 				AddSP_(kSPGainDanmakuHit_);
 				db.life = -1.0f;                          // 弾は消える（貫通させたければ消さない）
 				break;
@@ -527,7 +615,6 @@ void GameScene::CheckAllCollision() {
 			if ((dx * dx + dy * dy) <= (pb.r * pb.r)) {
 				e->ApplyDamage(pb.damage);
 
-				SpawnExplosion_(pb.pos, 10, 0.16f, 0.22f);
 				AddSP_(kSPGainPerDamage_); // あるなら。無いならこの行消す
 
 				pb.life = -1.0f; // 弾を消す（貫通させたいなら消さない）
@@ -543,8 +630,9 @@ void GameScene::CheckAllCollision() {
 
 
 
-void GameScene::UpdatePlayPhase() {
-
+void GameScene::UpdatePlayPhase(float dt, float dtFx) {
+	 
+	(void)dt; 
 
 	// ★ クリア条件：敵が全滅したらクリア
 	if (bossSpawned_ && enemies_.empty()) {
@@ -555,42 +643,27 @@ void GameScene::UpdatePlayPhase() {
 		return;
 	}
 
-	// UpdatePlayPhase() の先頭付近
-	auto* in = Input::GetInstance();
-	const float dt = 1.0f / 60.0f;
 
 	KamataEngine::Vector3 p = player_->GetWorldPosition();
 
-	// 例：Shiftでロック、Zでタグ追加（好きなキーに変えてOK）
-	if (in->PushKey(DIK_LSHIFT)) {
-		// ロック対象更新（毎フレーム取り直し）
-		lockOn_ = FindNearestEnemy_(p, lockRadius_);
-	} else {
-		lockOn_ = nullptr;
-	}
+	// RUSH 発動判定（SP満タンなら押せる）
+	TryActivateRush_();
 
-	// タグ追加（トリガー）
-	if (lockOn_ && in->TriggerKey(DIK_Z)) {
-		lockOn_->AddTag(1);
+	// RUSH タイマー減少など更新
+	UpdateRush_(dtFx);   
 
-		// 見た目（任意）
-		SpawnExplosion_(lockOn_->GetWorldPosition(), 6, 0.12f, 0.18f);
-	}
+	UpdateRushFrame3D_(dtFx);
 
 
 	// 天球の更新
 	skydome_.Update();
+
+	bool railLock = railgun_.active; // レールガン中はロック
+	player_->SetAttackLock(railLock);
 	// プレイヤーの更新
 	player_->Update();
 
-	// ★追加：プレイヤーが立てた「撃ちたい」要求を回収して弾を出す
-	HandlePlayerAttackRequest_(dt);
-
-	// ★追加：自弾とレールガン更新
-	UpdatePlayerBullets_(dt);
-	UpdateRailgun_(dt);
-
-if (cameraController_ && cameraController_->IsXLocked()) {
+	if (cameraController_ && cameraController_->IsXLocked()) {
 		// プレイヤーZとカメラZの距離
 		float playerZ = player_->GetWorldPosition().z;
 		float camZ = camera_.translation_.z;
@@ -617,8 +690,9 @@ if (cameraController_ && cameraController_->IsXLocked()) {
 		float maxX = camX + halfW - padR;
 
 		auto& wt = const_cast<WorldTransform&>(player_->GetWorldTransform());
-		//float before = wt.translation_.x;
+		// float before = wt.translation_.x;
 		wt.translation_.x = std::clamp(wt.translation_.x, minX, maxX);
+		player_->SyncTransformOnly(); // ★必須
 
 		// 押し戻した時に横速度を消したい場合（APIがあれば）
 		// if (before != wt.translation_.x) { player_->ZeroXVelocity(); }
@@ -626,8 +700,13 @@ if (cameraController_ && cameraController_->IsXLocked()) {
 
 
 
-	superCD_ = std::max(0.0f, superCD_ - 1.0f / 60.0f);
+	// ★押し戻し後の座標で撃つ
+	HandlePlayerAttackRequest_(dtFx);
 
+	UpdatePlayerBullets_(dtFx);
+	UpdateRailgun_(dtFx);
+
+	superCD_ = std::max(0.0f, superCD_ - dtFx);
 
 	    // ★ 追加：道中でイベントEから敵を出す
 	SpawnAheadEnemies_();
@@ -691,10 +770,7 @@ if (cameraController_ && cameraController_->IsXLocked()) {
 		}
 	}
 
-	UpdateEnemyBullets_(1.0f / 60.0f);
-	UpdateDanmakuBullets_(1.0f / 60.0f); // ← 追加
-	TickThunder_(dt);
-
+	UpdateEnemyBullets_(dtFx);    
 
 	// 全ての当たり判定の更新
 	CheckAllCollision();
@@ -703,41 +779,10 @@ if (cameraController_ && cameraController_->IsXLocked()) {
 	    // ★ 追加：ゲート到達でボス導入
 	CheckBossGateAndSpawnBoss_();
 
-// スパーク更新
-	for (auto& s : sparks_) {
-		s.pos.x += s.vel.x;
-		s.pos.y += s.vel.y;
-		s.pos.z += s.vel.z;
-
-		// 減衰弱めに
-		s.vel.x *= 0.98f;
-		s.vel.y *= 0.98f;
-		s.vel.z *= 0.98f;
-
-		s.life -= 1.0f / 60.0f;
-		s.pos.z = 0.0f;
-	}
-
-
-	sparks_.erase(std::remove_if(sparks_.begin(), sparks_.end(), [](const Spark& sp) { return sp.life <= 0.0f; }), sparks_.end());
-
-	{
-		for (auto& L : lanterns_) {
-			L.t += dt;
-			L.life -= dt;
-			// ふわふわ揺れ（見た目だけ。実座標は変えず描画時にオフセットでもOK）
-		}
-		lanterns_.erase(std::remove_if(lanterns_.begin(), lanterns_.end(), [](const Lantern& L) { return L.life <= 0.0f; }), lanterns_.end());
-	}
-
-	for (auto& fx : thunderFX_)
-		fx.life -= dt;
-	thunderFX_.erase(std::remove_if(thunderFX_.begin(), thunderFX_.end(), [](const ThunderFX& a) { return a.life <= 0.0f; }), thunderFX_.end());
-
-
+	
 	// UpdatePlayPhase() の最後の方に
-	introMarginTimer_ = std::max(0.0f, introMarginTimer_ - (1.0f / 60.0f));
-	if (introMarginTimer_ == 0.0f) {
+	introMarginTimer_ = std::max(0.0f, introMarginTimer_ - dtFx);
+	if (introMarginTimer_ <= 0.0f) {
 		// 一度だけ戻す（戻したらもう実行しない工夫を）
 		cameraController_->SetFollowMargin({-3.0f, 3.0f, -2.0f, 2.0f});
 		introMarginTimer_ = -1.0f; // 無効化
@@ -822,20 +867,6 @@ void GameScene::ChangePhase() {
 
 }
 
-void GameScene::SpawnExplosion_(const KamataEngine::Vector3& center, int num, float speed, float lifeSec) {
-
-
-	const float zOffset = -0.2f;
-	for (int i = 0; i < num; ++i) {
-		float ang = (2.0f * 3.14159265f / num) * i;
-		Spark s;
-		s.pos = {center.x, center.y, center.z + zOffset};
-		s.vel = {std::cos(ang) * speed, std::sin(ang) * speed, 0.0f};
-		s.life = lifeSec;
-		sparks_.push_back(s);
-	}
-}
-
 void GameScene::HandlePauseMenuInput() {
 	auto* in = Input::GetInstance();
 
@@ -905,25 +936,10 @@ void GameScene::SpawnAheadEnemies_() {
 				e->SetOnShootCallback([this](const Vector3& p, const Vector3& dir, float sp) { SpawnEnemyBullet_(p, dir, sp); });
 			}
 
-
-			// SpawnAheadEnemies_() の e->SetOnKilledCallback(...) を下記に置換
-			e->SetOnKilledCallback([this](const Vector3& p) {
-				SpawnExplosion_(p, 20, 0.5f, 0.5f);
-				// ※ アイテム生成なし
-			});
-
-
 			enemies_.push_back(e);
 		}
 
-		// 提灯（演出）
-		auto spotsL = mapChipField_->GetEventsInColumn(x, EventChipType::kLanternRow);
-		if (!spotsL.empty()) {
-			for (auto [lx, ly] : spotsL) {
-				mapChipField_->ConsumeEvent(lx, ly);
-				lanterns_.push_back(Lantern{mapChipField_->GetMapChipPositionByIndex(lx, ly), 3.0f, 0.0f});
-			}
-		}
+		
 	}
 }
 
@@ -952,7 +968,6 @@ void GameScene::CheckBossGateAndSpawnBoss_() {
 				boss->SetMap(mapChipField_); // ★忘れずに
 				boss->SetTarget(player_); 
 				boss->SetOnKilledCallback([this](const Vector3& pos) {
-					SpawnExplosion_(pos, 64, 0.9f, 1.0f);
 					Pickup p;
 					p.pos = pos;
 					pickups_.push_back(p);
@@ -968,7 +983,6 @@ void GameScene::CheckBossGateAndSpawnBoss_() {
 					cameraController_->AddHitstop(0.12f);
 					cameraController_->AddShake(0.35f, 0.55f);
 				}
-				SpawnExplosion_(pos, 80, 1.2f, 0.8f); // 任意
 
 				// いまのカメラ位置で水平固定（左右に動かない）
 				cameraController_->LockX(camera_.translation_.x);
@@ -1016,7 +1030,6 @@ void GameScene::UpdateEnemyBullets_(float dt) {
 		// マップ衝突：ブロックに入ったら消す
 		auto is = mapChipField_->GetMapChipIndexSetByPosition(b.pos);
 		if (mapChipField_->SafeGet(is.xIndex, is.yIndex) == MapChipType::kBlock) {
-			SpawnExplosion_(b.pos, 8, 0.12f, 0.25f);
 			b.life = -1.0f; // kill
 			continue;
 		}
@@ -1030,7 +1043,6 @@ void GameScene::UpdateEnemyBullets_(float dt) {
 
 			cameraController_->AddHitstop(0.03f);
 			cameraController_->AddShake(0.05f, 0.10f);
-			SpawnExplosion_(b.pos, 10, 0.14f, 0.28f);
 			b.life = -1.0f; // kill
 			continue;
 		}
@@ -1069,10 +1081,6 @@ void GameScene::DrawStockUI_() {
 
 void GameScene::CleanupDeadEnemies_() {
 
-	// ★ lockOn_ が死んだ敵を指してたら外す
-	if (lockOn_ && lockOn_->IsDead()) {
-		lockOn_ = nullptr;
-	}
 	if (bossEnemy_ && bossEnemy_->IsDead()) {
 		bossEnemy_ = nullptr;
 	}
@@ -1132,165 +1140,7 @@ void GameScene::GetCameraWorldRect_(float z, float& left, float& right, float& b
 	top = camera_.translation_.y + halfH;
 }
 
-// 全方位に大量生成（2リング）
-void GameScene::ActivateDanmakuSuper_() {
-	Vector3 c = player_->GetWorldPosition();
-	SpawnDanmaku_(/*num=*/30, /*spd=*/0.28f, /*bounces=*/3, /*life=*/6.0f);
-	SpawnDanmaku_(/*num=*/30, /*spd=*/0.22f, /*bounces=*/3, /*life=*/6.0f);
-	SpawnExplosion_(c, 64, 0.9f, 0.6f);
-}
 
-// GameScene::SpawnDanmaku_()
-// GameScene::SpawnDanmaku_()
-void GameScene::SpawnDanmaku_(int num, float spd, int bounces, float life) {
-	static constexpr float kDanmakuZBias = -0.25f; // 手前（符号は環境で ± 入れ替え可）
-
-	const float twoPi = 6.28318530718f;
-	Vector3 c = player_->GetWorldPosition();
-
-	for (int i = 0; i < num; ++i) {
-		float ang = twoPi * (float)i / (float)num;
-		DanmakuBullet b{};
-		b.pos = c;
-		b.pos.z += kDanmakuZBias; // ★ここで“手前”へ
-		b.vel = {std::cos(ang) * spd, std::sin(ang) * spd, 0.0f};
-		b.r = 0.22f;
-		b.life = life;
-		b.bounces = bounces;
-		danmakuBullets_.push_back(b);
-	}
-}
-
-
-
-void GameScene::UpdateDanmakuBullets_(float dt) {
-	if (danmakuBullets_.empty())
-		return;
-
-	// 全弾同じZを想定（Spawnで固定済み）
-	float l, r, btm, top;
-	GetCameraWorldRect_(danmakuBullets_.front().pos.z, l, r, btm, top);
-
-	auto circleRectHit = [](const Vector3& c, float rr, const AABB& a) {
-		float cx = std::clamp(c.x, a.min.x, a.max.x);
-		float cy = std::clamp(c.y, a.min.y, a.max.y);
-		float dx = c.x - cx, dy = c.y - cy;
-		return (dx * dx + dy * dy) <= (rr * rr);
-	};
-
-	// 1セル貫通対策：軸ごとに「衝突→押し戻し→反転」を行う
-	auto reflectWithBlocksAxis = [&](DanmakuBullet& b, float testX, float testY, bool axisX) -> bool {
-		Vector3 c{testX, testY, b.pos.z};
-		auto is = mapChipField_->GetMapChipIndexSetByPosition(c);
-
-		const int W = (int)mapChipField_->GetNumHorizontal();
-		const int H = (int)mapChipField_->GetNumVirtical();
-		const int cx = std::clamp((int)is.xIndex, 0, W - 1);
-		const int cy = std::clamp((int)is.yIndex, 0, H - 1);
-
-		// 近傍チェック（3x3）
-		const int ix0 = std::max(0, cx - 1), ix1 = std::min(W - 1, cx + 1);
-		const int iy0 = std::max(0, cy - 1), iy1 = std::min(H - 1, cy + 1);
-
-		const float eps = 0.001f;
-
-		for (int iy = iy0; iy <= iy1; ++iy) {
-			for (int ix = ix0; ix <= ix1; ++ix) {
-				if (mapChipField_->SafeGet(ix, iy) != MapChipType::kBlock)
-					continue;
-
-				auto rc = mapChipField_->GetRectByIndex(ix, iy);
-				AABB a{
-				    {rc.left,  rc.bottom, -1.0f},
-                    {rc.right, rc.top,    1.0f }
-                };
-				if (!circleRectHit(c, b.r, a))
-					continue;
-
-				if (axisX) {
-					if (b.vel.x > 0)
-						b.pos.x = rc.left - b.r - eps;
-					else
-						b.pos.x = rc.right + b.r + eps;
-					b.vel.x = -b.vel.x;
-				} else {
-					if (b.vel.y > 0)
-						b.pos.y = rc.bottom - b.r - eps;
-					else
-						b.pos.y = rc.top + b.r + eps;
-					b.vel.y = -b.vel.y;
-				}
-				if (b.bounces > 0)
-					--b.bounces;
-				return true;
-			}
-		}
-		return false;
-	};
-
-	for (auto& b : danmakuBullets_) {
-		b.life -= dt;
-		if (b.life <= 0.0f)
-			continue;
-
-		bool bounced = false;
-
-		// --- X軸 ---
-		float nx = b.pos.x + b.vel.x;
-		if (reflectWithBlocksAxis(b, nx, b.pos.y, /*axisX=*/true)) {
-			bounced = true;
-		} else {
-			b.pos.x = nx;
-			// 画面端
-			if (b.pos.x - b.r <= l) {
-				b.pos.x = l + b.r;
-				b.vel.x = -b.vel.x;
-				bounced = true;
-			} else if (b.pos.x + b.r >= r) {
-				b.pos.x = r - b.r;
-				b.vel.x = -b.vel.x;
-				bounced = true;
-			}
-		}
-
-		// --- Y軸 ---
-		float ny = b.pos.y + b.vel.y;
-		if (reflectWithBlocksAxis(b, b.pos.x, ny, /*axisX=*/false)) {
-			bounced = true;
-		} else {
-			b.pos.y = ny;
-			// 画面端
-			if (b.pos.y - b.r <= btm) {
-				b.pos.y = btm + b.r;
-				b.vel.y = -b.vel.y;
-				bounced = true;
-			} else if (b.pos.y + b.r >= top) {
-				b.pos.y = top - b.r;
-				b.vel.y = -b.vel.y;
-				bounced = true;
-			}
-		}
-
-		// 跳ね返り回数を使い切ったら静かに消す
-		if (bounced && b.bounces == 0) {
-			b.life = -1.0f;
-		}
-	}
-
-	// 後始末
-	danmakuBullets_.erase(std::remove_if(danmakuBullets_.begin(), danmakuBullets_.end(), [](const DanmakuBullet& b) { return b.life <= 0.0f; }), danmakuBullets_.end());
-}
-void GameScene::DrawDanmakuBullets_() {
-	for (const auto& b : danmakuBullets_) {
-		if (b.life <= 0.0f)
-			continue;
-		wtDanmaku_.translation_ = b.pos; // ★Zは触らない
-		float s = std::max(0.28f, b.r * 1.25f);
-		wtDanmaku_.scale_ = {s, s, s};
-		UpdateWorldTransform(wtDanmaku_);
-		particleModel_->Draw(wtDanmaku_, camera_);
-	}
-}
 
 void GameScene::DrawLifeUI_() {
 	if (lifeOn_.empty())
@@ -1333,88 +1183,49 @@ Enemy* GameScene::FindNearestEnemy_(const Vector3& from, float radius) {
 }
 
 
-void GameScene::TickThunder_(float dt) {
-	thunderCD_ = std::max(0.0f, thunderCD_ - dt);
-	if (thunderCD_ > 0.0f)
-		return;
-
-	// タグ持ちの敵を優先（ロック中ならロック優先）
-	Enemy* target = nullptr;
-
-	if (lockOn_ && lockOn_->HasTags()) {
-		target = lockOn_;
-	} else {
-		// タグ持ちの敵を近い順に探す
-		KamataEngine::Vector3 p = player_->GetWorldPosition();
-		float bestD2 = 1e9f;
-		for (Enemy* e : enemies_) {
-			if (!e || e->IsDead())
-				continue;
-			if (!e->HasTags())
-				continue;
-			auto ep = e->GetWorldPosition();
-			float dx = ep.x - p.x, dy = ep.y - p.y;
-			float d2 = dx * dx + dy * dy;
-			if (d2 < bestD2) {
-				bestD2 = d2;
-				target = e;
-			}
-		}
-	}
-
-	if (!target)
-		return;
-
-	// 雷撃1ヒット
-	target->ApplyDamage(thunderDamage_);
-
-	// タグがあるほど多段にしたいなら：タグ数に応じて“ヒット回数”管理もできる
-	// まずは最小：ダメージだけ
-
-	// 演出（任意）
-	thunderFX_.push_back({target->GetWorldPosition(), 0.15f});
-	SpawnExplosion_(target->GetWorldPosition(), 10, 0.16f, 0.20f);
-
-	thunderCD_ = thunderInterval_;
-}
-
-//==============================
-//  プレイヤー攻撃要求（Playerが入力を持つ前提）
-//==============================
 void GameScene::HandlePlayerAttackRequest_(float dt) {
 	(void)dt;
 
-auto req = player_->ConsumeNormalShotRequestEx();
+	auto req = player_->ConsumeNormalShotRequestEx();
+	bool wantShoot = req.fire || player_->ConsumeLaserRequest() || player_->ConsumeRailgunRequest();
+	if (!wantShoot)
+		return;
+
+	int face = player_->GetFacingDir();
+	Vector3 base = player_->GetWorldPosition();
+
+	// ★調整値（ここだけ触ればOK）
+	const float muzzleX = 0.45f; // 0.8 → 0.45
+	const float muzzleY = 0.15f;
+	const float muzzleZ = -0.05f; // -0.2 → -0.05（ほぼ面に近い）
+
+	Vector3 railOrigin = base;
+	railOrigin.y += muzzleY;
+	railOrigin.z += muzzleZ;
+
+	Vector3 shotOrigin = base;
+	shotOrigin.x += muzzleX * (float)face;
+	shotOrigin.y += muzzleY;
+	shotOrigin.z += muzzleZ;
+
+	if (rushActive_) {
+		ActivateRailgun_(railOrigin, face);
+		return;
+	}
+
 	if (req.fire) {
-		int face = player_->GetFacingDir(); // +1 / -1
-		Vector3 p = player_->GetWorldPosition();
-		p.x += 0.7f * (float)face;
-		p.y += 0.2f;
+		// ★ここが溜め弾だけ離れる原因。まずは消すのが自然
+		// shotOrigin.x += 0.7f * (float)face;
 
-		SpawnPlayerBulletScaled_(p, face, req.charge01);
+		shotOrigin.y += 0.2f;
+		SpawnPlayerBulletScaled_(shotOrigin, face, req.charge01);
+		return;
 	}
 
-
-
-	// ここは Player 側の API に合わせて呼び分ける
-	// 推奨：Consume方式（取り出したら内部フラグをfalseに戻す）
-	if (player_->ConsumeLaserRequest()) {
-		int face = player_->GetFacingDir(); // +1 or -1
-		Vector3 p = player_->GetWorldPosition();
-		// 口元/銃口っぽく少し前に出す
-		p.x += 0.7f * (float)face;
-		p.y += 0.2f;
-		SpawnPlayerBullet_(p, face);
-	}
-
-	if (player_->ConsumeRailgunRequest()) {
-		int face = player_->GetFacingDir();
-		Vector3 p = player_->GetWorldPosition();
-		p.x += 0.8f * (float)face;
-		p.y += 0.15f;
-		ActivateRailgun_(p, face);
-	}
+	SpawnPlayerBullet_(shotOrigin, face);
 }
+
+
 
 //==============================
 //  プレイヤー通常弾
@@ -1422,14 +1233,15 @@ auto req = player_->ConsumeNormalShotRequestEx();
 void GameScene::SpawnPlayerBullet_(const Vector3& p, int facingSign) {
 	PlayerBullet b;
 	b.pos = p;
-	b.pos.z += -0.2f;                                // 手前に寄せたいなら
-	b.vel = {0.55f * (float)facingSign, 0.0f, 0.0f}; // “フレーム単位”速度（敵弾と同じ流儀）
+	// b.pos.z += -0.2f;  // ★消す（ここでズラさない）
+
+	b.vel = {0.55f * (float)facingSign, 0.0f, 0.0f};
 	b.r = 0.18f;
 	b.life = 1.3f;
 	b.damage = 1;
-
 	playerBullets_.push_back(b);
 }
+
 
 void GameScene::UpdatePlayerBullets_(float dt) {
 	for (auto& b : playerBullets_) {
@@ -1443,7 +1255,6 @@ void GameScene::UpdatePlayerBullets_(float dt) {
 		// マップ衝突：ブロックに入ったら消す
 		auto is = mapChipField_->GetMapChipIndexSetByPosition(b.pos);
 		if (mapChipField_->SafeGet(is.xIndex, is.yIndex) == MapChipType::kBlock) {
-			SpawnExplosion_(b.pos, 8, 0.12f, 0.22f);
 			b.life = -1.0f;
 			continue;
 		}
@@ -1466,8 +1277,10 @@ void GameScene::DrawPlayerBullets_() {
 
 		wtPlayerBullet_.translation_ = b.pos;
 
-		// ★見た目サイズを当たり半径に連動
-		float s = std::max(0.20f, b.r * 1.25f); // 係数は好みで調整
+// ★見た目倍率（好みで 2.0f～4.0f くらい）
+		const float kVisualMul = 3.0f;
+
+		float s = std::max(0.20f, b.r * 1.25f) * kVisualMul;
 		wtPlayerBullet_.scale_ = {s, s, s};
 
 		UpdateWorldTransform(wtPlayerBullet_);
@@ -1480,51 +1293,74 @@ void GameScene::DrawPlayerBullets_() {
 //  レールガン（簡易ビーム）
 //==============================
 void GameScene::ActivateRailgun_(const Vector3& origin, int facingSign) {
-	// すでに出てたら上書き
 	railgun_.active = true;
 	railgun_.t = 0.0f;
 	railgun_.origin = origin;
 	railgun_.dir = (facingSign >= 0) ? +1 : -1;
 
-	// 調整値
-	railgun_.duration = 0.18f;
-	railgun_.length = 18.0f;
-	railgun_.thickness = 0.22f;
-	railgun_.damage = 3;
+	// RUSH中は強化
+	if (rushActive_) {
+		railgun_.duration = 0.50f;
+		railgun_.length = 22.0f;
+		railgun_.thickness = 0.28f;
+		railgun_.damage = 4; // 調整
+	} else {
+		railgun_.duration = 0.25f;
+		railgun_.length = 18.0f;
+		railgun_.thickness = 0.22f;
+		railgun_.damage = 3;
+	}
 
-	// 演出
-	SpawnExplosion_(origin, 18, 0.22f, 0.25f);
+	railgun_.rolled = false; // ★ここ大事：この発射の抽選は未実行
+	railgun_.didHit = false;
+
 }
 
 void GameScene::UpdateRailgun_(float dt) {
 	if (!railgun_.active)
 		return;
 
+	int face = player_->GetFacingDir(); // +1 or -1
+
+	Vector3 o = player_->GetWorldPosition();
+	o.x += 0.8f * (float)face; // ★銃口X
+	o.y += 0.15f;              // ★銃口Y
+	o.z += -0.2f;              // ★前後（好み）
+
+	railgun_.origin = o;
+	railgun_.dir = (face >= 0) ? +1 : -1;
+
 	railgun_.t += dt;
-	if (railgun_.t >= railgun_.duration) {
+	if (railgun_.t >= railgun_.duration)
 		railgun_.active = false;
-	}
 }
+
 
 void GameScene::DrawRailgun_() {
 	if (!railgun_.active)
 		return;
 
-	// “ビームを細長いモデルで描く”代わりに、particleModel_ を細長スケールで描く簡易版
-	Vector3 mid = railgun_.origin;
-	mid.x += 0.5f * railgun_.length * (float)railgun_.dir;
+	const float visualThickness = railgun_.thickness * 2.2f;
 
-	wtDanmaku_.translation_ = {mid.x, mid.y, railgun_.origin.z};
-	wtDanmaku_.scale_ = {railgun_.length, railgun_.thickness, railgun_.thickness};
+	Vector3 start = railgun_.origin;
+	Vector3 center = start;
+	center.x += 0.5f * railgun_.length * (float)railgun_.dir;
+
+	wtDanmaku_.translation_ = center;
+	wtDanmaku_.scale_ = {railgun_.length, visualThickness, visualThickness};
+
 	UpdateWorldTransform(wtDanmaku_);
-	particleModel_->Draw(wtDanmaku_, camera_);
+	modelBlock_->Draw(wtDanmaku_, camera_); // particleModel じゃなくて見える方でまず合わせる
 }
+
+
 
 void GameScene::CheckRailgunHit_() {
 	if (!railgun_.active)
 		return;
+	if (railgun_.didHit)
+		return; // ★追加：もう当てない
 
-	// ビームを “太い線分（AABB）” として当たり判定
 	float x0 = railgun_.origin.x;
 	float x1 = railgun_.origin.x + railgun_.length * (float)railgun_.dir;
 	float left = std::min(x0, x1);
@@ -1538,18 +1374,27 @@ void GameScene::CheckRailgunHit_() {
 		if (!e || e->IsDead())
 			continue;
 
-		AABB ea = e->GetAABB();
-		if (IsCollisionAABB(beam, ea)) {
-			e->ApplyDamage(railgun_.damage);
-			SpawnExplosion_(e->GetWorldPosition(), 16, 0.22f, 0.30f);
-			AddSP_(kSPGainPerDamage_ * 2.0f);
+		if (!IsCollisionAABB(beam, e->GetAABB()))
+			continue;
 
-			// 多段ヒットさせたくないなら：当たった瞬間に消す
-			railgun_.active = false;
-			break;
+		// ダメージ（この発射で1回だけ）
+		e->ApplyDamage(railgun_.damage);
+		AddSP_(kSPGainPerDamage_ * 2.0f);
+
+		// RUSH抽選も1回だけ（既存 rolled でOK）
+		if (rushActive_ && !railgun_.rolled) {
+			railgun_.rolled = true;
+			if (RollRushContinue_(e)) {
+				rushTimer_ = kRushDuration_;
+				OnRushWinFX_();
+			}
 		}
+
+		railgun_.didHit = true; // ★追加：当てたので以降は判定しない
+		break;                  // 1体だけ当てる
 	}
 }
+
 
 // charge01: 0..1
 void GameScene::SpawnPlayerBulletScaled_(const Vector3& p, int facingSign, float charge01) {
@@ -1601,4 +1446,193 @@ void GameScene::DrawBossHPUI_() {
 
 	bossHpFill_->SetSize({bossHpBarW_ * ratio, bossHpBarH_});
 	bossHpFill_->Draw();
+}
+
+void GameScene::TryActivateRush_() {
+	if (rushActive_)
+		return;
+
+	// SP満タン
+	if (spGauge_ < 1.0f)
+		return;
+
+	// 発動入力（例：X）
+	if (!Input::GetInstance()->TriggerKey(DIK_X))
+		return;
+
+	rushActive_ = true;
+	rushTimer_ = kRushDuration_;
+	spGauge_ = 0.0f; // 使い切り（ここは仕様次第で調整OK）
+
+	// 開幕演出（軽め）
+	cameraController_->AddHitstop(0.08f);
+	cameraController_->AddShake(0.25f, 0.45f);
+	rushFlash_ = 1.0f;
+
+	StartCutin_(CutinKind::Load, 0.8f);
+}
+
+void GameScene::UpdateRush_(float dt) {
+	if (!rushActive_)
+		return;
+
+	rushTimer_ -= dt;
+	if (rushTimer_ <= 0.0f) {
+		rushActive_ = false;
+		rushTimer_ = 0.0f;
+	}
+
+	// フラッシュ減衰
+	rushFlash_ = std::max(0.0f, rushFlash_ - dt * 2.8f);
+}
+
+bool GameScene::RollRushContinue_(Enemy* hitEnemy) {
+	float p = 0.35f;
+
+	// ボスは上げすぎない（制御）だけ残すなら
+	if (hitEnemy && hitEnemy->IsBoss()) {
+		p = std::min(p, 0.40f);
+	}
+
+	p = std::clamp(p, 0.05f, 0.95f);
+
+	std::uniform_real_distribution<float> dist(0.0f, 1.0f);
+	return dist(rng_) < p;
+}
+
+void GameScene::OnRushWinFX_() {
+	cameraController_->AddHitstop(0.10f);
+	cameraController_->AddShake(0.45f, 0.80f);
+
+	rushFlash_ = 1.0f;
+
+	// ★ここを StartCutin_ に統一（再装填のカットイン）
+	StartCutin_(CutinKind::Reload, 0.8f);
+}
+
+void GameScene::UpdateCutin_(float dt) {
+	(void)dt;
+
+	float elapsed = cutinDuration_ - cutinTimer_; // 0→duration
+
+	// ★3段階（合計は duration に対する割合）
+	float inT = cutinDuration_ * 0.20f;   // 20%
+	float holdT = cutinDuration_ * 0.55f; // 55%
+	float outT = cutinDuration_ * 0.25f;  // 25%
+
+	float alpha = 0.0f;
+
+	if (elapsed < inT) {
+		float t = elapsed / inT; // 0..1
+		alpha = t;               // 0→1
+	} else if (elapsed < inT + holdT) {
+		alpha = 1.0f; // 1 유지
+	} else {
+		float t = (elapsed - (inT + holdT)) / outT; // 0..1
+		alpha = 1.0f - t;                           // 1→0
+	}
+	alpha = std::clamp(alpha, 0.0f, 1.0f);
+
+	// ★スライド：左→中央（最初だけ強めに寄せる）
+	float slideSpeed = 0.22f; // 0.18～0.28で好み
+	cutinPos_.x = std::lerp(cutinPos_.x, cutinTargetPos_.x, slideSpeed);
+
+	cutin_->SetPosition({cutinPos_.x, cutinPos_.y});
+	cutin_->SetColor({1, 1, 1, alpha});
+}
+
+
+
+void GameScene::StartHitstop_(float sec) { hitstopTimer_ = std::max(hitstopTimer_, sec); }
+
+void GameScene::StartSlowmo_(float scale, float sec) {
+	timeScaleTarget_ = std::clamp(scale, 0.05f, 1.0f);
+	timeScaleTimer_ = std::max(timeScaleTimer_, sec);
+}
+
+static KamataEngine::Vector3 GetCameraForwardFromView_(const KamataEngine::Matrix4x4& V) {
+	// View行列の逆（=カメラWorld）を作れない場合の近似：
+	// 多くの実装では view の 3列目（または3行目）が前方向に関係する。
+	// まずは “よくある並び” を当てる。
+	KamataEngine::Vector3 f = {-V.m[0][2], -V.m[1][2], -V.m[2][2]};
+	float len = std::sqrt(f.x * f.x + f.y * f.y + f.z * f.z);
+	if (len > 1e-6f) {
+		f.x /= len;
+		f.y /= len;
+		f.z /= len;
+	}
+	return f;
+}
+
+void GameScene::UpdateRushFrame3D_(float dt) {
+	if (!modelRushFrame_)
+		return;
+
+	float target = rushActive_ ? 1.0f : 0.0f;
+	rushFrameAlpha_ = std::lerp(rushFrameAlpha_, target, rushActive_ ? 0.20f : 0.15f);
+	rushFrameAlpha_ = std::clamp(rushFrameAlpha_, 0.0f, 1.0f);
+
+	rushFramePhase_ += dt * 38.0f;
+	float pulse = 1.0f + 0.01f * std::sin(rushFramePhase_ * 3.3f);
+
+	// 前方向
+	Vector3 forward = GetCameraForwardFromView_(camera_.matView);
+
+	wtRushFrame_.translation_ = camera_.translation_ + forward * rushFrameDist_;
+
+	// 回転は分からないので、板を常に「カメラの前」に置くだけでも見た目は出る
+	// もし板が傾く/回るなら、OBJを "常に正面向き" にしたり、回転固定にする
+	wtRushFrame_.rotation_ = {0, 0, 0};
+
+	wtRushFrame_.scale_ = {rushFrameScale_ * pulse, rushFrameScale_ * pulse, 1.0f};
+}
+
+void GameScene::DrawRushFrame3D_() {
+	if (!modelRushFrame_)
+		return;
+	if (rushFrameAlpha_ <= 0.01f)
+		return;
+
+	// ワールド行列更新
+	UpdateWorldTransform(wtRushFrame_);
+
+	// 描画
+	modelRushFrame_->Draw(wtRushFrame_, camera_);
+}
+
+void GameScene::RebuildCutinSprite_(uint32_t texHandle) {
+	if (cutin_) {
+		delete cutin_;
+		cutin_ = nullptr;
+	}
+	cutin_ = Sprite::Create(texHandle, {0, 0}, {1, 1, 1, 0});
+
+	// ★フルスクリーン禁止：文字サイズにする
+	cutin_->SetSize({cutinSize_.x, cutinSize_.y});
+}
+
+void GameScene::StartCutin_(CutinKind kind, float duration) {
+	cutinKind_ = kind;
+
+	cutinActive_ = true;
+	cutinDuration_ = duration;
+	cutinTimer_ = duration;
+
+	// 種類で画像を切り替える
+	uint32_t tex = (kind == CutinKind::Reload) ? texCutinReload_ : texCutinLoad_;
+	RebuildCutinSprite_(tex);
+
+	// ★中央に置きたい座標（画面サイズ固定ならこれでOK）
+	const float screenW = 1280.0f;
+	const float screenH = 720.0f;
+	cutinTargetPos_.x = (screenW - cutinSize_.x) * 0.5f;
+	cutinTargetPos_.y = (screenH - cutinSize_.y) * 0.45f; // “中央ちょい上” 好みで
+
+	// ★左外から入れる（テクスチャ幅ぶん外）
+	cutinPos_.x = -cutinSize_.x - 40.0f;
+	cutinPos_.y = cutinTargetPos_.y;
+
+	// 最初は透明
+	cutin_->SetColor({1, 1, 1, 0});
+	cutin_->SetPosition({cutinPos_.x, cutinPos_.y});
 }

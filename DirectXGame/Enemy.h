@@ -67,20 +67,6 @@ public:
 	// （オプション）弾生成コールバック
 	void SetOnShootCallback(std::function<void(const KamataEngine::Vector3& pos, const KamataEngine::Vector3& dir, float speed)> cb) { onShoot_ = std::move(cb); }
 
-	void AddTag(int n = 1) {
-		tagCount_ = std::min(tagCount_ + n, 8);
-		tagTimer_ = 1.5f;
-	}
-	int GetTagCount() const { return tagCount_; }
-	void ClearTags() {
-		tagCount_ = 0;
-		tagTimer_ = 0.0f;
-	}
-	bool HasTags() const { return tagCount_ > 0; }
-	float GetTagRatio() const { // ★追加：見た目用（点滅/強度）
-		return (tagCount_ > 0) ? std::clamp(tagTimer_ / 1.5f, 0.0f, 1.0f) : 0.0f;
-	}
-
 	int GetHP() const { return hp_; }
 	int GetMaxHP() const { return hpMax_; } // ★ここを hpMax_ に
 	bool IsBoss() const { return isBoss_; } // ★あると便利
@@ -172,9 +158,4 @@ private:
 	void TickBoss_(float dt);
 	void FireSpreadTowards_(const KamataEngine::Vector3& target, int count, float spreadRad, float spd);
 	void FireRadial_(const KamataEngine::Vector3& center, int num, float spd);
-
-	int tagCount_ = 0;      // タグ数（0..Max）
-	float tagTimer_ = 0.0f; // タグの残り時間（自然減衰させるなら）
-
-
 };
