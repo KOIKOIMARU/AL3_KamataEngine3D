@@ -166,8 +166,8 @@ private:
 	float spGauge_ = 0.0f;
 
 	// ヒット時のゲージ増加量（調整値）
-	static constexpr float kSPGainPerDamage_ = 0.04f;  // 1/3にする
-	static constexpr float kSPGainDanmakuHit_ = 0.01f; // こちらも弱め
+	static constexpr float kSPGainPerDamage_ = 0.08f;  // 1/3にする
+	static constexpr float kSPGainDanmakuHit_ = 0.02f; // こちらも弱め
 
 
 	// UI（バー）
@@ -219,17 +219,34 @@ private:
 	// --- 超電磁砲（レールガン） ---
 	struct Railgun {
 		bool active = false;
-		float t = 0.0f;
-		float duration = 0.18f;
-		Vector3 origin{};
-		int dir = +1;
-		float length = 18.0f;
-		float thickness = 0.20f;
-		int damage = 3;
-		bool didHit = false; // この発射でダメージを与えたか
 
-		// ★追加：同一発射での多重抽選防止
-		bool rolled = false;
+		float t = 0.0f;         // 発射経過時間
+		float duration = 0.35f; // 発射全体の表示時間（伸び切った後も残す）
+
+		float growTime = 0.18f;  // ★伸び切るまでの時間（かめはめ波の“伸び”）
+		float maxLength = 18.0f; // ★最終的な長さ
+
+		Vector3 origin{}; // 発射起点
+		int dir = +1;     // +1/-1
+
+		float thickness = 0.20f; // 当たり厚み（見た目と判定で使う）
+		int damage = 3;
+
+		bool didHit = false; // この発射でダメージを与えたか
+		bool rolled = false; // 継続抽選を1回だけにする
+
+		float GetGrow01() const {
+			if (growTime <= 1e-6f)
+				return 1.0f;
+			float x = t / growTime;
+			if (x < 0.0f)
+				x = 0.0f;
+			if (x > 1.0f)
+				x = 1.0f;
+			return x;
+		}
+		float GetCurrentLength() const { return maxLength * GetGrow01(); }
+
 	};
 
 	Railgun railgun_;
@@ -328,4 +345,33 @@ private:
 
 	void UpdateRushFrame3D_(float dt);
 	void DrawRushFrame3D_();
+
+	KamataEngine::Model* modelRailgun_ = nullptr;
+
+	// --- チャージVFX（ビリビリ） ---
+	struct ChargeSpark {
+		Vector3 pos;
+		float life = 0.0f;  // 秒
+		float size = 0.25f; // 見た目
+	};
+
+	std::vector<ChargeSpark> chargeSparks_;
+	float chargeSparkTimer_ = 0.0f; // 発生間隔用
+	float chargePhase_ = 0.0f;      // 回転・揺れ用
+
+	void UpdateChargeVFX_(float dt);
+	void DrawChargeVFX_();
+
+	// ---- SP満タン演出 ----
+	float spFullFxT_ = 0.0f;   // 0..∞ 演出位相
+	float spFullPulse_ = 0.0f; // 0..1 ゲージ脈動
+	float spFullFlash_ = 0.0f; // 0..1 満タン瞬間フラッシュ
+	bool spWasFull_ = false;   // 前フレーム満タンだった？
+
+	// ---- X表示 ----
+	KamataEngine::Sprite* xHint_ = nullptr;
+	uint32_t texXHint_ = 0;
+	float xHintAlpha_ = 0.0f; // 0..1
+
+	void UpdateSPFullUIFX_(float dt);
 };

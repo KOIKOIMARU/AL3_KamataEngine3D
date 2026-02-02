@@ -26,6 +26,8 @@ void GameScene::Initialize() {
 	enemyModel_ = Model::CreateFromOBJ("enemy", true);
 	particleModel_ = Model::CreateFromOBJ("particle", true);
 	modelSkydome_ = Model::CreateFromOBJ("sky_sphere", true);
+	modelRailgun_ = Model::CreateFromOBJ("beam", true);
+
 
 	// モデルブロックの生成
 	modelBlock_ = Model::Create();
@@ -220,6 +222,11 @@ void GameScene::Initialize() {
 
 	rushFrameAlpha_ = 0.0f;
 	rushFramePhase_ = 0.0f;
+
+	// Xキー案内（薄い表示）
+	texXHint_ = TextureManager::Load("xKey.png"); // ★用意してね（透過PNG推奨）
+	xHint_ = Sprite::Create(texXHint_, {0, 0}, {1, 1, 1, 0});
+	xHint_->SetSize({96, 96}); // 好み
 }
 
 void GameScene::Update() {
@@ -229,13 +236,15 @@ void GameScene::Update() {
 		// デバッグカメラの有効/無効を切り替える
 		isDebugCameraActive = !isDebugCameraActive;
 	}
-	spGauge_ = 1.0f; // ★常に満タン固定
+
 
 
 	#endif 
 
 	const float dt = 1.0f / 60.0f;
 	dtFx_ = dt * timeScale_;
+
+	UpdateSPFullUIFX_(dtFx_);
 
 	// フェード駆動
 	if (fadeDir_ != 0) {
@@ -399,6 +408,8 @@ void GameScene::Draw() {
 	if (phase_ == Phase::kPlay || phase_ == Phase::kFadeIn) {
 		player_->Draw();
 	}
+
+	DrawChargeVFX_();
 
 	for (Enemy* enemy : enemies_) {
 		if (enemy && !enemy->IsDead()) {
@@ -662,6 +673,8 @@ void GameScene::UpdatePlayPhase(float dt, float dtFx) {
 	player_->SetAttackLock(railLock);
 	// プレイヤーの更新
 	player_->Update();
+
+	UpdateChargeVFX_(dtFx);
 
 	if (cameraController_ && cameraController_->IsXLocked()) {
 		// プレイヤーZとカメラZの距離
@@ -1062,22 +1075,85 @@ void GameScene::DrawEnemyBullets_() {
 	}
 }
 
-void GameScene::AddSP_(float v) { spGauge_ = std::clamp(spGauge_ + v, 0.0f, 1.0f); }
+void GameScene::AddSP_(float v) {
+	if (rushActive_)
+		return; // ★必殺技中は増やさない
+	spGauge_ = std::clamp(spGauge_ + v, 0.0f, 1.0f);
+}
 
 
 void GameScene::DrawStockUI_() {
 	if (!spGaugeBack_ || !spGaugeFill_)
 		return;
 
-	// 背景
-	spGaugeBack_->Draw();
+	if (rushActive_) {
+		spGaugeFill_->SetColor({0.4f, 0.9f, 1.0f, 0.95f}); // 例：青っぽく
+	}
 
-	// 中身（横幅をゲージ比率でスケール）
-	const float maxW = 200.0f;
-	float w = std::clamp(spGauge_, 0.0f, 1.0f) * maxW;
-	spGaugeFill_->SetSize({w, 16});
+
+	const bool full = (spGauge_ >= 1.0f - 1e-3f);
+
+	// 元の座標を保存（KamataEngineのSpriteがGetPosition無いなら、あなたが保持してる座標を使う）
+	// ここでは固定で置いている前提で、毎回SetPositionで指定する方式にする
+	const float gaugeW = 200.0f;
+	const float gaugeH = 16.0f;
+	const float margin = 18.0f;
+	const float screenH = 720.0f;
+
+	float baseX = margin;
+	float baseY = screenH - margin - gaugeH;
+
+	// ★満タン中のビリビリ（小さい揺れ）
+	float shakeX = 0.0f, shakeY = 0.0f;
+	float scaleY = 1.0f;
+
+	if (full && !rushActive_) {
+		float s = 0.8f + 1.8f * spFullPulse_; // 揺れ強さ
+		shakeX = std::sin(spFullFxT_ * 60.0f) * 0.8f * s;
+		shakeY = std::cos(spFullFxT_ * 47.0f) * 0.6f * s;
+		scaleY = 1.0f + 0.08f * spFullPulse_; // 縦に脈動
+	}
+
+	// フラッシュ（満タン瞬間）
+	float flashA = spFullFlash_ * 0.65f;
+
+	// 位置反映
+	spGaugeBack_->SetPosition({baseX + shakeX, baseY + shakeY});
+	spGaugeFill_->SetPosition({baseX + shakeX, baseY + shakeY});
+
+	// サイズ（ゲージ本体）
+	float w = std::clamp(spGauge_, 0.0f, 1.0f) * gaugeW;
+	spGaugeFill_->SetSize({w, gaugeH * scaleY});
+	spGaugeBack_->SetSize({gaugeW, gaugeH * scaleY});
+
+	// 色：満タン中はちょい明るく、フラッシュも足す
+	if (full && !rushActive_) {
+		spGaugeFill_->SetColor({1.0f, 0.92f, 0.25f, 0.95f});
+	} else {
+		spGaugeFill_->SetColor({1.0f, 0.85f, 0.2f, 0.95f});
+	}
+
+	spGaugeBack_->Draw();
 	spGaugeFill_->Draw();
+
+	// ★フラッシュの白重ね（白1x1を使って上に描く）
+	if (flashA > 0.01f) {
+		// 既に fade_ で白フラッシュやってるならそれを流用でもOK
+		// ここでは spGaugeBack_ を使い回して色だけ変える案
+		spGaugeBack_->SetColor({1, 1, 1, flashA});
+		spGaugeBack_->Draw();
+		spGaugeBack_->SetColor({0, 0, 0, 0.45f}); // 戻す
+	}
+
+	// ★X表示（ゲージの上に少し）
+	if (xHint_ && xHintAlpha_ > 0.01f) {
+		float hx = baseX + gaugeW + 18.0f + shakeX; // ゲージ右
+		float hy = baseY - 26.0f + shakeY;          // 少し上
+		xHint_->SetPosition({hx, hy});
+		xHint_->Draw();
+	}
 }
+
 
 void GameScene::CleanupDeadEnemies_() {
 
@@ -1298,71 +1374,82 @@ void GameScene::ActivateRailgun_(const Vector3& origin, int facingSign) {
 	railgun_.origin = origin;
 	railgun_.dir = (facingSign >= 0) ? +1 : -1;
 
-	// RUSH中は強化
+	railgun_.rolled = false;
+	railgun_.didHit = false;
+
 	if (rushActive_) {
 		railgun_.duration = 0.50f;
-		railgun_.length = 22.0f;
+		railgun_.growTime = 0.22f;  // ★伸び時間（好み）
+		railgun_.maxLength = 22.0f; // ★最終長さ
 		railgun_.thickness = 0.28f;
-		railgun_.damage = 4; // 調整
+		railgun_.damage = 4;
 	} else {
-		railgun_.duration = 0.25f;
-		railgun_.length = 18.0f;
+		railgun_.duration = 0.30f;
+		railgun_.growTime = 0.16f;
+		railgun_.maxLength = 18.0f;
 		railgun_.thickness = 0.22f;
 		railgun_.damage = 3;
 	}
-
-	railgun_.rolled = false; // ★ここ大事：この発射の抽選は未実行
-	railgun_.didHit = false;
-
 }
+
 
 void GameScene::UpdateRailgun_(float dt) {
 	if (!railgun_.active)
 		return;
 
-	int face = player_->GetFacingDir(); // +1 or -1
-
+	int face = player_->GetFacingDir();
 	Vector3 o = player_->GetWorldPosition();
-	o.x += 0.8f * (float)face; // ★銃口X
-	o.y += 0.15f;              // ★銃口Y
-	o.z += -0.2f;              // ★前後（好み）
+	o.x += 0.8f * (float)face;
+	o.y += 0.15f;
+	o.z += -0.2f;
 
 	railgun_.origin = o;
 	railgun_.dir = (face >= 0) ? +1 : -1;
 
 	railgun_.t += dt;
-	if (railgun_.t >= railgun_.duration)
+	if (railgun_.t >= railgun_.duration) {
 		railgun_.active = false;
+	}
 }
+
 
 
 void GameScene::DrawRailgun_() {
 	if (!railgun_.active)
 		return;
 
+	float len = railgun_.GetCurrentLength(); // ★ここがポイント
+	if (len <= 0.01f)
+		return;
+
 	const float visualThickness = railgun_.thickness * 2.2f;
 
 	Vector3 start = railgun_.origin;
 	Vector3 center = start;
-	center.x += 0.5f * railgun_.length * (float)railgun_.dir;
+	center.x += 0.5f * len * (float)railgun_.dir;
 
 	wtDanmaku_.translation_ = center;
-	wtDanmaku_.scale_ = {railgun_.length, visualThickness, visualThickness};
+	wtDanmaku_.scale_ = {len, visualThickness, visualThickness};
 
-	UpdateWorldTransform(wtDanmaku_);
-	modelBlock_->Draw(wtDanmaku_, camera_); // particleModel じゃなくて見える方でまず合わせる
+UpdateWorldTransform(wtDanmaku_);
+	if (modelRailgun_) {
+		modelRailgun_->Draw(wtDanmaku_, camera_);
+	}
 }
-
 
 
 void GameScene::CheckRailgunHit_() {
 	if (!railgun_.active)
 		return;
 	if (railgun_.didHit)
-		return; // ★追加：もう当てない
+		return;
+
+	float len = railgun_.GetCurrentLength(); // ★伸び途中の長さ
+	if (len <= 0.01f)
+		return;
 
 	float x0 = railgun_.origin.x;
-	float x1 = railgun_.origin.x + railgun_.length * (float)railgun_.dir;
+	float x1 = railgun_.origin.x + len * (float)railgun_.dir;
 	float left = std::min(x0, x1);
 	float right = std::max(x0, x1);
 
@@ -1373,15 +1460,12 @@ void GameScene::CheckRailgunHit_() {
 	for (Enemy* e : enemies_) {
 		if (!e || e->IsDead())
 			continue;
-
 		if (!IsCollisionAABB(beam, e->GetAABB()))
 			continue;
 
-		// ダメージ（この発射で1回だけ）
 		e->ApplyDamage(railgun_.damage);
 		AddSP_(kSPGainPerDamage_ * 2.0f);
 
-		// RUSH抽選も1回だけ（既存 rolled でOK）
 		if (rushActive_ && !railgun_.rolled) {
 			railgun_.rolled = true;
 			if (RollRushContinue_(e)) {
@@ -1390,8 +1474,8 @@ void GameScene::CheckRailgunHit_() {
 			}
 		}
 
-		railgun_.didHit = true; // ★追加：当てたので以降は判定しない
-		break;                  // 1体だけ当てる
+		railgun_.didHit = true;
+		break;
 	}
 }
 
@@ -1451,20 +1535,17 @@ void GameScene::DrawBossHPUI_() {
 void GameScene::TryActivateRush_() {
 	if (rushActive_)
 		return;
-
-	// SP満タン
 	if (spGauge_ < 1.0f)
 		return;
-
-	// 発動入力（例：X）
 	if (!Input::GetInstance()->TriggerKey(DIK_X))
 		return;
 
 	rushActive_ = true;
 	rushTimer_ = kRushDuration_;
-	spGauge_ = 0.0f; // 使い切り（ここは仕様次第で調整OK）
 
-	// 開幕演出（軽め）
+	// ★表示用：必殺技ゲージを満タンから減らす
+	spGauge_ = 1.0f;
+
 	cameraController_->AddHitstop(0.08f);
 	cameraController_->AddShake(0.25f, 0.45f);
 	rushFlash_ = 1.0f;
@@ -1480,6 +1561,14 @@ void GameScene::UpdateRush_(float dt) {
 	if (rushTimer_ <= 0.0f) {
 		rushActive_ = false;
 		rushTimer_ = 0.0f;
+	}
+
+	// ★必殺技中は残り時間に合わせてゲージを減らす
+	if (rushActive_) {
+		spGauge_ = std::clamp(rushTimer_ / kRushDuration_, 0.0f, 1.0f);
+	} else {
+		// 終了したら0に（好みで）
+		spGauge_ = 0.0f;
 	}
 
 	// フラッシュ減衰
@@ -1635,4 +1724,106 @@ void GameScene::StartCutin_(CutinKind kind, float duration) {
 	// 最初は透明
 	cutin_->SetColor({1, 1, 1, 0});
 	cutin_->SetPosition({cutinPos_.x, cutinPos_.y});
+}
+
+void GameScene::UpdateChargeVFX_(float dt) {
+	if (!player_)
+		return;
+
+	// ★必殺技中はチャージVFXを完全に消す
+	if (rushActive_ || railgun_.active) {
+		chargeSparks_.clear();
+		chargeSparkTimer_ = 0.0f;
+		return;
+	}
+
+	float charge01 = player_->GetCharge01();
+	bool charging = player_->IsChargingShot();
+
+	if (!charging || charge01 <= 0.01f) {
+		chargeSparkTimer_ = 0.0f; // ドバ出し防止
+	} else {
+		chargePhase_ += dt * (8.0f + 10.0f * charge01);
+
+		float rate = 30.0f + 90.0f * charge01;
+		chargeSparkTimer_ += dt * rate;
+
+		Vector3 center = player_->GetWorldPosition();
+
+		while (chargeSparkTimer_ >= 1.0f) {
+			chargeSparkTimer_ -= 1.0f;
+
+			float a = std::uniform_real_distribution<float>(0.0f, 6.28318f)(rng_);
+			float r = 0.55f + 0.35f * std::uniform_real_distribution<float>(0.0f, 1.0f)(rng_);
+			float y = 0.10f + 0.45f * std::uniform_real_distribution<float>(0.0f, 1.0f)(rng_);
+
+			ChargeSpark s{};
+			s.pos = center;
+			s.pos.x += std::cos(a + chargePhase_) * r;
+			s.pos.y += std::sin(a * 1.7f + chargePhase_ * 1.2f) * 0.15f + y;
+			s.pos.z += -0.05f;
+			s.life = 0.10f + 0.08f * std::uniform_real_distribution<float>(0.0f, 1.0f)(rng_);
+			s.size = 0.18f + 0.28f * charge01;
+
+			chargeSparks_.push_back(s);
+		}
+	}
+
+	for (auto& s : chargeSparks_) {
+		s.life -= dt;
+		s.pos.x += 0.02f * std::sin(chargePhase_ * 6.0f);
+		s.pos.y += 0.02f * std::cos(chargePhase_ * 5.0f);
+	}
+
+	chargeSparks_.erase(std::remove_if(chargeSparks_.begin(), chargeSparks_.end(), [](const ChargeSpark& s) { return s.life <= 0.0f; }), chargeSparks_.end());
+}
+
+
+
+void GameScene::DrawChargeVFX_() {
+	if (rushActive_ || railgun_.active)
+		return;
+	if (chargeSparks_.empty())
+		return;
+
+	for (const auto& s : chargeSparks_) {
+		wtPlayerBullet_.translation_ = s.pos;
+		wtPlayerBullet_.scale_ = {s.size, s.size, s.size};
+		UpdateWorldTransform(wtPlayerBullet_);
+		particleModel_->Draw(wtPlayerBullet_, camera_);
+	}
+}
+
+void GameScene::UpdateSPFullUIFX_(float dt) {
+	// 満タン判定
+	const bool full = (spGauge_ >= 1.0f - 1e-3f);
+
+	// 位相進行（揺れ用）
+	spFullFxT_ += dt;
+
+	// 満タン中は脈動、そうでなければ戻す
+	if (full) {
+		spFullPulse_ = 0.5f + 0.5f * std::sin(spFullFxT_ * 6.0f);
+	} else {
+		spFullPulse_ = std::lerp(spFullPulse_, 0.0f, 0.25f);
+	}
+
+	// 満タンになった瞬間のフラッシュ
+	if (full && !spWasFull_) {
+		spFullFlash_ = 1.0f;
+		xHintAlpha_ = 0.85f;
+	}
+	spWasFull_ = full;
+
+	// 減衰
+	spFullFlash_ = std::max(0.0f, spFullFlash_ - dt * 3.0f);
+
+	// Xヒントは満タン中うっすら維持、非満タンで消える
+	float target = (full && !rushActive_) ? 0.45f : 0.0f;
+	xHintAlpha_ = std::lerp(xHintAlpha_, target, (target > 0.0f) ? 0.08f : 0.20f);
+
+	// Spriteにα反映（SetColorがある想定）
+	if (xHint_) {
+		xHint_->SetColor({1, 1, 1, xHintAlpha_});
+	}
 }

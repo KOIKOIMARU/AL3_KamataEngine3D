@@ -160,6 +160,9 @@ public:
 
 	 void SetAttackLock(bool lock);
 
+	 bool IsChargingShot() const { return isCharging_ && wasChargeButtonDown_; }
+
+
  private:
 	// ワールド変換データ
 	KamataEngine::WorldTransform worldTransform_;
